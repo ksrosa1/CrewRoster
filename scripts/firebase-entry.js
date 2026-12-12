@@ -7,6 +7,6 @@ export {
 } from 'firebase/auth';
 export {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, memoryLocalCache,
-  doc, collection, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, onSnapshot,
+  doc, collection, query, where, getDoc, getDocs, setDoc, updateDoc, deleteDoc, writeBatch, onSnapshot,
   serverTimestamp, waitForPendingWrites, connectFirestoreEmulator, terminate, clearIndexedDbPersistence,
 } from 'firebase/firestore';

@@ -9,7 +9,9 @@ import * as statsView from './stats.js';
 import * as settingsView from './settings.js';
 import * as adminView from './admin.js';
 import * as fleetView from './fleet.js';
-import { openFlightEditor } from './flightEditor.js';
+import * as occView from './occ.js';
+import * as notes from './notifications.js';
+import { openFlightEditor, openFlightDetails } from './flightEditor.js';
 import { openSimbriefImport } from './simbrief.js';
 import { openDutyEditor } from './duties.js';
 
@@ -18,6 +20,7 @@ const views = {
   map: mapView,
   stats: statsView,
   fleet: fleetView,
+  occ: occView,
   settings: settingsView,
   admin: adminView,
 };
@@ -213,6 +216,7 @@ function updateShell() {
   const u = store.user();
   if (!u) return;
   $('#tab-admin').hidden = u.role !== 'admin';
+  $('#tab-occ').hidden = !store.isStaff();
   $('#user-chip').innerHTML = `<b>${esc(u.username)}</b> <span class="muted">${esc(store.ROLES[u.role] || u.role)}</span>`;
   const picker = $('#roster-picker');
   $('#roster-picker-wrap').hidden = !store.isStaff();
@@ -256,7 +260,7 @@ function emptyHtml() {
 function route() {
   if (!store.user() || !appShown) return;
   let name = (location.hash || '#calendar').slice(1).split('?')[0];
-  if (!views[name] || (name === 'admin' && !store.isAdmin())) {
+  if (!views[name] || (name === 'admin' && !store.isAdmin()) || (name === 'occ' && !store.isStaff())) {
     name = 'calendar';
     history.replaceState(null, '', '#calendar');
   }
@@ -282,6 +286,7 @@ function refreshCurrent() {
 
 function teardown() {
   closeAllModals();
+  notes.resetBell();
   for (const [name, v] of Object.entries(views)) {
     v.destroy?.();
     const el = $(`#view-${name}`);
@@ -309,6 +314,7 @@ async function signOut({ reason } = {}) {
 store.subscribe((type, detail) => {
   if (type === 'session') {
     showApp();
+    notes.resetBell();
     pickInitialRoster();
   } else if (type === 'roster') {
     setTimeMode(store.settings().timeMode);
@@ -327,6 +333,14 @@ store.subscribe((type, detail) => {
     if (id && store.isStaff() && !store.rosters().some((r) => r.id === id)) selectRoster(null);
   } else if (type === 'airlines') {
     if (['fleet', 'settings'].includes(currentView)) refreshCurrent();
+  } else if (type === 'fleet') {
+    if (['fleet', 'occ'].includes(currentView)) refreshCurrent();
+  } else if (type === 'reports') {
+    if (currentView === 'occ') refreshCurrent();
+  } else if (type === 'planning') {
+    if (['occ', 'calendar'].includes(currentView)) refreshCurrent();
+  } else if (type === 'notifications') {
+    notes.refreshBell();
   } else if (type === 'change') {
     setTimeMode(store.settings().timeMode);
     refreshCurrent();
@@ -359,6 +373,26 @@ $$('.tab').forEach((t) => t.addEventListener('click', () => { location.hash = t.
 $('#btn-new-flight').addEventListener('click', () => store.isUnlocked() && openFlightEditor());
 $('#btn-simbrief').addEventListener('click', () => store.isUnlocked() && openSimbriefImport());
 $('#btn-lock').addEventListener('click', () => signOut());
+$('#btn-notes').addEventListener('click', () => notes.openPanel());
+
+/** Opens what a notification (or the OCC panel) points at. */
+notes.setLinkHandler(async (link) => {
+  const staff = store.isStaff();
+  if (link.rosterId && staff && store.rosterId() !== link.rosterId) await selectRoster(link.rosterId);
+  if (link.view === 'fleet') {
+    location.hash = '#fleet';
+    if (link.reg) setTimeout(() => fleetView.showAircraft(link.reg), 50);
+    return;
+  }
+  if (link.month) calendarView.showMonth(link.month);
+  if (location.hash !== '#calendar') location.hash = '#calendar'; else refreshCurrent();
+  if (link.view === 'flight' && link.flightId) {
+    setTimeout(() => {
+      if (store.getFlight(link.flightId)) openFlightDetails(link.flightId);
+      else toast('This flight is no longer in the roster.', 'info');
+    }, 80);
+  }
+});
 $('#roster-picker').addEventListener('change', (e) => selectRoster(e.target.value));
 $('#view-empty').addEventListener('click', (e) => {
   const r = e.target.closest('[data-roster]');

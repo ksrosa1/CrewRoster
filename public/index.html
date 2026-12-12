@@ -37,6 +37,7 @@
         <button class="tab" data-view="stats">Summary</button>
         <button class="tab" data-view="fleet">Fleet</button>
         <button class="tab" data-view="settings">Settings</button>
+        <button class="tab" data-view="occ" id="tab-occ" hidden>OCC</button>
         <button class="tab" data-view="admin" id="tab-admin" hidden>Admin</button>
       </nav>
       <div class="topbar-actions">
@@ -50,6 +51,10 @@
           SimBrief
         </button>
         <button id="btn-new-flight" class="btn btn-primary">+ New flight</button>
+        <button id="btn-notes" class="btn btn-icon notes-btn" title="Notifications" aria-label="Notifications">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.84V3.5a1.5 1.5 0 0 0-3 0v.66A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z"/></svg>
+          <span class="notes-badge" hidden>0</span>
+        </button>
         <span id="user-chip" class="user-chip"></span>
         <button id="btn-lock" class="btn btn-icon" title="Sign out" aria-label="Sign out">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h5v-2H5V5h5V3zm6.59 4.59L15.17 9l2 2H8v2h9.17l-2 2 1.42 1.41L21 12l-4.41-4.41z"/></svg>
@@ -63,6 +68,7 @@
       <section id="view-stats" class="view" hidden></section>
       <section id="view-fleet" class="view" hidden></section>
       <section id="view-settings" class="view" hidden></section>
+      <section id="view-occ" class="view" hidden></section>
       <section id="view-admin" class="view" hidden></section>
       <section id="view-empty" class="view" hidden></section>
     </main>

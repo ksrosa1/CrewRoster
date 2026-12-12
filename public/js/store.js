@@ -45,7 +45,14 @@ const state = {
   duties: new Map(),
   data: null, // { settings, flights:[], duties:[] } of the open roster
   rosters: [], // staff: all rosters [{ id, username, displayName, pilotName }]
-  airlines: [], // fleet database: [{ iata, icao, name, callsign, fleet: [{ reg, type, name, active }] }]
+  airlines: [], // airline database: [{ iata, icao, name, callsign }]
+  aircraft: [], // aircraft database: [{ reg, type, name, airlines: [IATA], inService, status: 'ok'|'aog', statusNote }]
+  defects: [], // [{ id, reg, ata, section, description, status: 'open'|'closed', ... }]
+  planning: {}, // month 'YYYY-MM' -> { status: 'planning'|'published', ... }
+  notifications: [],
+  reports: new Map(), // flight reports of the open roster, by flight id
+  pendingReports: [], // staff: reports waiting for review (all rosters)
+  loaded: new Set(), // which shared lists arrived at least once
   listeners: new Set(),
   unsubRoster: [],
   unsubUser: [],
@@ -110,11 +117,32 @@ export function startUserSession(uid, profile) {
     } else emit('change');
   }, (e) => console.warn('profile listener', e)));
 
-  state.unsubUser.push(cloud.watchCollection(['airlines'], (changes, snap) => {
-    state.airlines = snap.docs.map((d) => ({ ...d.data(), iata: d.id, fleet: d.data().fleet || [] }))
-      .sort((a, b) => a.iata.localeCompare(b.iata));
-    emit('airlines');
-  }, (e) => console.warn('airlines listener', e)));
+  const shared = (path, key, map, sort) => state.unsubUser.push(cloud.watchCollection(path, (changes, snap) => {
+    state[key] = snap.docs.map((d) => map(d.id, d.data())).sort(sort);
+    state.loaded.add(key);
+    if (key === 'airlines' || key === 'aircraft') migrateAirlineFleets();
+    emit(key === 'aircraft' || key === 'defects' ? 'fleet' : key === 'airlines' ? 'airlines' : key);
+  }, (e) => console.warn(key + ' listener', e)));
+  shared(['airlines'], 'airlines', (id, d) => ({ ...d, iata: id, fleet: d.fleet || [] }), (a, b) => a.iata.localeCompare(b.iata));
+  shared(['aircraft'], 'aircraft', (id, d) => ({ ...d, reg: id, airlines: d.airlines || [] }), (a, b) => a.type.localeCompare(b.type) || a.reg.localeCompare(b.reg));
+  shared(['defects'], 'defects', (id, d) => ({ ...d, id }), (a, b) => (b.at || 0) - (a.at || 0));
+  state.unsubUser.push(cloud.watchCollection(['planning'], (changes, snap) => {
+    state.planning = Object.fromEntries(snap.docs.map((d) => [d.id, d.data()]));
+    emit('planning');
+    if (state.data) emit('change');
+  }, (e) => console.warn('planning listener', e)));
+  const onNotes = (changes, snap) => {
+    state.notifications = snap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (b.at || 0) - (a.at || 0));
+    emit('notifications');
+  };
+  if (isStaff()) state.unsubUser.push(cloud.watchWhere(['notifications'], 'toRole', 'staff', onNotes, (e) => console.warn('notifications listener', e)));
+  else state.unsubUser.push(cloud.watchWhere(['notifications'], 'toRoster', ownRosterId(), onNotes, (e) => console.warn('notifications listener', e)));
+  if (isStaff()) {
+    state.unsubUser.push(cloud.watchWhere(['reports'], 'status', 'submitted', (changes, snap) => {
+      state.pendingReports = snap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
+      emit('reports');
+    }, (e) => console.warn('reports listener', e)));
+  }
 
   if (isStaff()) {
     state.unsubUser.push(cloud.watchCollection(['rosters'], (changes, snap) => {
@@ -135,6 +163,13 @@ export function endSession() {
   state.user = null;
   state.rosters = [];
   state.airlines = [];
+  state.aircraft = [];
+  state.defects = [];
+  state.planning = {};
+  state.notifications = [];
+  state.pendingReports = [];
+  state.loaded = new Set();
+  migrated = false;
 }
 
 // ---------------------------------------------------------------- roster loading
@@ -147,6 +182,7 @@ function closeRoster() {
   state.roster = null;
   state.flights = new Map();
   state.duties = new Map();
+  state.reports = new Map();
   state.data = null;
 }
 
@@ -192,7 +228,7 @@ export function openRoster(rid) {
     let done = false;
     const ready = (part) => {
       seen.add(part);
-      if (done || seen.size < 3 || state.rosterId !== rid) return;
+      if (done || seen.size < (isStaff() ? 5 : 3) || state.rosterId !== rid) return;
       done = true;
       rebuild();
       emit('roster');
@@ -213,21 +249,38 @@ export function openRoster(rid) {
       if (state.data) { state.data.settings = buildSettings(); scheduleRebuild(); }
       ready('roster');
     }, fail('doc')));
-    for (const [part, map] of [['flights', 'flights'], ['duties', 'duties']]) {
+    // live items; OCC also sees the unpublished drafts (planFlights / planDuties), marked _draft
+    const parts = [['flights', 'flights', false], ['duties', 'duties', false]];
+    if (isStaff()) parts.push(['planFlights', 'flights', true], ['planDuties', 'duties', true]);
+    for (const [part, map, draft] of parts) {
       state.unsubRoster.push(cloud.watchCollection(['rosters', rid, part], (changes) => {
         if (state.rosterId !== rid) return;
         const m = state[map];
         for (const c of changes) {
-          if (c.type === 'removed') m.delete(c.id);
-          else {
+          if (c.type === 'removed') {
+            // a published draft becomes a live item with the same id: remove only the copy that went away
+            if (!!m.get(c.id)?._draft === draft) m.delete(c.id);
+          } else {
             const item = parseItem(c.data);
-            if (item) m.set(c.id, item);
+            if (!item) continue;
+            if (draft) item._draft = true; else delete item._draft;
+            if (draft && m.has(c.id) && !m.get(c.id)._draft) continue; // live copy wins
+            m.set(c.id, item);
           }
         }
         if (state.data) scheduleRebuild();
         ready(part);
       }, fail(part)));
     }
+    state.unsubRoster.push(cloud.watchWhere(['reports'], 'rosterId', rid, (changes) => {
+      if (state.rosterId !== rid) return;
+      for (const c of changes) {
+        if (c.type === 'removed') state.reports.delete(c.data.flightId);
+        else state.reports.set(c.data.flightId, { ...c.data, id: c.id });
+      }
+      if (state.data) scheduleRebuild();
+      emit('reports');
+    }, (e) => console.warn('reports listener', e)));
   });
 }
 
@@ -237,23 +290,38 @@ function jsonMap(list) {
   return new Map(list.map((x) => [x.id, JSON.stringify(x)]));
 }
 
-function itemOps(part, before, after, ops) {
+const PLAN_PART = { flights: 'planFlights', duties: 'planDuties' };
+export const itemMonth = (x) => String(x?.schedOut || x?.start || x?.dateFrom || '').slice(0, 7);
+
+/** OCC editing someone else's roster in a month that is being planned: new items become drafts. */
+function newItemIsDraft(x) {
+  return isStaff() && state.rosterId !== ownRosterId() && monthStatus(itemMonth(x)) === 'planning';
+}
+
+function itemOps(part, before, after, ops, changes) {
   const uid = state.user.uid;
   const ids = new Set();
   for (const x of after) {
     if (!x || !x.id) continue;
     ids.add(x.id);
+    const old = before.get(x.id);
+    if (!old) { if (newItemIsDraft(x)) x._draft = true; else delete x._draft; }
     const json = JSON.stringify(x);
-    if (before.get(x.id) !== json) {
+    if (old !== json) {
+      const { _draft, ...item } = x;
       ops.push({
         type: 'set',
-        path: ['rosters', state.rosterId, part, x.id],
-        data: { json, sortKey: String(x.schedOut || x.start || x.dateFrom || ''), updatedAt: cloud.serverTime(), updatedBy: uid },
+        path: ['rosters', state.rosterId, _draft ? PLAN_PART[part] : part, x.id],
+        data: { json: JSON.stringify(item), sortKey: String(x.schedOut || x.start || x.dateFrom || ''), updatedAt: cloud.serverTime(), updatedBy: uid },
       });
+      if (!_draft) changes.push({ part, before: old ? JSON.parse(old) : null, after: x });
     }
   }
-  for (const id of before.keys()) {
-    if (!ids.has(id)) ops.push({ type: 'delete', path: ['rosters', state.rosterId, part, id] });
+  for (const [id, old] of before) {
+    if (ids.has(id)) continue;
+    const x = JSON.parse(old);
+    ops.push({ type: 'delete', path: ['rosters', state.rosterId, x._draft ? PLAN_PART[part] : part, id] });
+    if (!x._draft) changes.push({ part, before: x, after: null });
   }
 }
 
@@ -294,8 +362,10 @@ export function update(mutator, { silent = false } = {}) {
   const beforeS = structuredClone(state.data.settings);
   mutator(state.data);
   const ops = [];
-  itemOps('flights', beforeF, state.data.flights, ops);
-  itemOps('duties', beforeD, state.data.duties, ops);
+  const changes = [];
+  itemOps('flights', beforeF, state.data.flights, ops, changes);
+  itemOps('duties', beforeD, state.data.duties, ops, changes);
+  if (changes.length && isStaff() && state.rosterId !== ownRosterId()) queueScheduleNotice(state.rosterId, changes);
   settingsOps(beforeS, state.data.settings, ops);
   state.flights = new Map(state.data.flights.map((x) => [x.id, x]));
   state.duties = new Map(state.data.duties.map((x) => [x.id, x]));
@@ -509,10 +579,261 @@ export async function saveAirline(a) {
   await cloud.commit([{
     type: 'set',
     path: ['airlines', a.iata],
-    data: { iata: a.iata, icao: a.icao || '', name: a.name || '', callsign: a.callsign || '', fleet: a.fleet || [], updatedAt: cloud.serverTime(), updatedBy: state.user.uid },
+    data: { iata: a.iata, icao: a.icao || '', name: a.name || '', callsign: a.callsign || '', fleet: [], updatedAt: cloud.serverTime(), updatedBy: state.user.uid },
   }]);
 }
 
 export async function deleteAirline(iata) {
   await cloud.commit([{ type: 'delete', path: ['airlines', iata] }]);
+}
+
+// ---------------------------------------------------------------- aircraft (shared by airlines)
+
+const nowMs = () => Date.now();
+const me = () => state.user?.username || '';
+
+/** All aircraft, sorted by type and registration. */
+export function aircraft() { return state.aircraft; }
+export function aircraftByReg(reg) { return state.aircraft.find((a) => a.reg === String(reg || '').toUpperCase()) || null; }
+/** Aircraft flown by an airline (an aircraft can belong to several airlines). */
+export function aircraftForAirline(iata) { return state.aircraft.filter((a) => a.airlines.includes(iata)); }
+/** 'ok' | 'aog' | 'out' (withdrawn from service). */
+export function aircraftState(a) { return !a ? '' : a.inService === false ? 'out' : a.status === 'aog' ? 'aog' : 'ok'; }
+
+export async function saveAircraft(a) {
+  await cloud.commit([{
+    type: 'set',
+    path: ['aircraft', a.reg],
+    data: {
+      reg: a.reg, type: a.type, name: a.name || '', airlines: a.airlines || [], inService: a.inService !== false,
+      status: a.status === 'aog' ? 'aog' : 'ok', statusNote: a.statusNote || '', statusAt: a.statusAt || 0, statusBy: a.statusBy || '',
+      updatedAt: cloud.serverTime(), updatedBy: state.user.uid,
+    },
+  }]);
+}
+
+export async function deleteAircraft(reg) { await cloud.commit([{ type: 'delete', path: ['aircraft', reg] }]); }
+
+/** OCC: AOG / back to serviceable / out of service. */
+export async function setAircraftStatus(reg, { status, inService, note = '' }) {
+  const a = aircraftByReg(reg);
+  if (!a) return;
+  const data = { statusNote: note, statusAt: nowMs(), statusBy: me(), updatedAt: cloud.serverTime(), updatedBy: state.user.uid };
+  if (status) data.status = status;
+  if (inService != null) data.inService = inService;
+  await cloud.commit([{ type: 'update', path: ['aircraft', reg], data }]);
+}
+
+let migrated = false;
+/** Fleet lists stored inside airline documents (first fleet version) move to the shared aircraft list. */
+function migrateAirlineFleets() {
+  if (migrated || !isStaff() || !state.loaded.has('airlines') || !state.loaded.has('aircraft')) return;
+  const withFleet = state.airlines.filter((a) => a.fleet.length);
+  if (!withFleet.length) { migrated = true; return; }
+  migrated = true;
+  const byReg = new Map(state.aircraft.map((a) => [a.reg, structuredClone(a)]));
+  for (const al of withFleet) {
+    for (const x of al.fleet) {
+      if (!x.reg) continue;
+      const cur = byReg.get(x.reg) || { reg: x.reg, type: x.type, name: x.name || '', airlines: [], inService: x.active !== false, status: 'ok' };
+      if (!cur.airlines.includes(al.iata)) cur.airlines.push(al.iata);
+      byReg.set(x.reg, cur);
+    }
+  }
+  const ops = [...byReg.values()].map((a) => ({
+    type: 'set', path: ['aircraft', a.reg],
+    data: { reg: a.reg, type: a.type, name: a.name || '', airlines: a.airlines, inService: a.inService !== false, status: a.status || 'ok', statusNote: a.statusNote || '', statusAt: a.statusAt || 0, statusBy: a.statusBy || '', updatedAt: cloud.serverTime(), updatedBy: state.user.uid },
+  }));
+  for (const al of withFleet) ops.push({ type: 'update', path: ['airlines', al.iata], data: { fleet: [], updatedAt: cloud.serverTime(), updatedBy: state.user.uid } });
+  cloud.commit(ops).catch((e) => console.warn('fleet migration', e));
+}
+
+// ---------------------------------------------------------------- defects (ATA 100)
+
+export function defects() { return state.defects; }
+export function openDefects(reg) { return state.defects.filter((d) => d.status === 'open' && (!reg || d.reg === reg)); }
+
+/** Pilot (or OCC) reports a defect; OCC is notified. */
+export async function reportDefect({ reg, ata, section = '', description, flight = null }) {
+  const id = newId();
+  const a = aircraftByReg(reg);
+  const who = rosterPilotName() || me();
+  const defect = {
+    reg, type: a?.type || flight?.aircraftType || '', ata, section, description, status: 'open',
+    reportedBy: state.user.uid, reporterName: who, username: me(), rosterId: state.rosterId || '',
+    flightId: flight?.id || '', flightNumber: flight?.flightNumber || '', at: nowMs(),
+  };
+  const ops = [{ type: 'set', path: ['defects', id], data: defect }];
+  ops.push(noteOp({
+    toRole: 'staff', type: 'defect',
+    title: `Defect reported: ${reg} – ATA ${ata}`,
+    body: `${description}${flight ? ` (${flight.flightNumber} ${routeLabel(flight)})` : ''} – reported by ${who}`,
+    link: { view: 'fleet', reg, defectId: id },
+  }));
+  await cloud.commit(ops);
+  return id;
+}
+
+/** OCC: closes (or reopens) a defect with a comment. */
+export async function updateDefect(id, { status, comment = '' }) {
+  await cloud.commit([{ type: 'update', path: ['defects', id], data: { status, occComment: comment, closedAt: status === 'closed' ? nowMs() : 0, closedBy: status === 'closed' ? me() : '' } }]);
+}
+
+// ---------------------------------------------------------------- notifications
+
+export function notifications() { return state.notifications; }
+export function isUnread(n) { return isStaff() ? !n.readBy?.[state.user.uid] : !n.read; }
+export function unreadCount() { return state.notifications.filter(isUnread).length; }
+
+function noteOp({ toRole = null, toRoster = null, type, title, body = '', link = {} }) {
+  const data = { type, title, body, link, by: state.user.uid, byName: me(), at: nowMs() };
+  if (toRole) { data.toRole = toRole; data.readBy = {}; } else { data.toRoster = toRoster; data.read = false; }
+  return { type: 'set', path: ['notifications', newId()], data };
+}
+
+export function markNotificationsRead(list = state.notifications) {
+  const ops = list.filter(isUnread).map((n) => (isStaff()
+    ? { type: 'update', path: ['notifications', n.id], data: { [`readBy.${state.user.uid}`]: true } }
+    : { type: 'update', path: ['notifications', n.id], data: { read: true } }));
+  send(ops);
+}
+
+function rosterPilotName(roster = state.roster) {
+  return roster?.settings?.pilotName || roster?.displayName || roster?.username || '';
+}
+
+function fmtUtc(iso, withTime = true) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const date = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  return withTime ? `${date} ${d.toISOString().slice(11, 16)}Z` : date;
+}
+
+function itemText(part, x) {
+  if (part === 'flights') return `${x.flightNumber || 'Flight'} ${routeLabel(x)} ${fmtUtc(x.schedOut)}${x.cancelled ? ' (cancelled)' : ''}`;
+  return `${x.code} ${x.dateFrom ? fmtUtc(x.dateFrom + 'T00:00:00Z', false) + (x.dateTo && x.dateTo !== x.dateFrom ? '–' + fmtUtc(x.dateTo + 'T00:00:00Z', false) : '') : fmtUtc(x.start)}`;
+}
+
+const SCHEDULE_KEYS = ['flightNumber', 'schedOut', 'schedIn', 'aircraftType', 'registration', 'cancelled', 'airline'];
+function scheduleChanged(part, a, b) {
+  if (part === 'duties') return true;
+  const pick = (x) => JSON.stringify([...SCHEDULE_KEYS.map((k) => x[k] ?? null), x.origin?.icao, x.destination?.icao]);
+  return pick(a) !== pick(b);
+}
+
+const pendingNotices = new Map(); // rosterId -> { lines, timer, pilot }
+/** OCC changed a published roster: tell the pilot (changes made within a few seconds are combined). */
+function queueScheduleNotice(rid, changes) {
+  const lines = [];
+  for (const c of changes) {
+    if (c.before && c.after && !scheduleChanged(c.part, c.before, c.after)) continue;
+    if (!c.before) lines.push(`Added: ${itemText(c.part, c.after)}`);
+    else if (!c.after) lines.push(`Removed: ${itemText(c.part, c.before)}`);
+    else lines.push(`Changed: ${itemText(c.part, c.after)}`);
+  }
+  if (!lines.length) return;
+  const cur = pendingNotices.get(rid) || { lines: [] };
+  cur.lines.push(...lines);
+  const first = changes.find((c) => c.after || c.before);
+  if (!cur.month && first) cur.month = itemMonth(first.after || first.before);
+  clearTimeout(cur.timer);
+  cur.timer = setTimeout(() => flushScheduleNotice(rid), 4000);
+  pendingNotices.set(rid, cur);
+}
+
+function flushScheduleNotice(rid) {
+  const cur = pendingNotices.get(rid);
+  pendingNotices.delete(rid);
+  if (!cur?.lines.length || !state.user) return;
+  const uniq = [...new Set(cur.lines)];
+  send([noteOp({
+    toRoster: rid, type: 'schedule',
+    title: `Your roster was changed by OCC (${uniq.length} change${uniq.length === 1 ? '' : 's'})`,
+    body: uniq.slice(0, 12).join('\n') + (uniq.length > 12 ? `\n… and ${uniq.length - 12} more` : ''),
+    link: { view: 'calendar', rosterId: rid, month: cur.month || '' },
+  })]);
+}
+window.addEventListener('beforeunload', () => { for (const rid of [...pendingNotices.keys()]) flushScheduleNotice(rid); });
+
+// ---------------------------------------------------------------- monthly planning (OCC)
+
+/** '' (normal, live), 'planning' (OCC prepares it; new items are drafts) or 'published'. */
+export function monthStatus(month) { return state.planning[month]?.status || ''; }
+export function planningMonths() { return state.planning; }
+
+export async function startPlanning(month) {
+  await cloud.commit([{ type: 'set', path: ['planning', month], data: { month, status: 'planning', startedAt: nowMs(), startedBy: me(), publishedAt: state.planning[month]?.publishedAt || 0, publishedBy: state.planning[month]?.publishedBy || '' } }]);
+}
+
+/** Drafts of a month in every roster: [{ rid, roster, flights:[docs], duties:[docs] }]. */
+export async function monthDrafts(month) {
+  const out = [];
+  for (const r of state.rosters) {
+    const [fl, du] = await Promise.all([cloud.readCollection(['rosters', r.id, 'planFlights']), cloud.readCollection(['rosters', r.id, 'planDuties'])]);
+    const inMonth = (list) => list.filter((d) => String(d.data.sortKey || '').slice(0, 7) === month);
+    const flights = inMonth(fl), duties = inMonth(du);
+    if (flights.length || duties.length) out.push({ rid: r.id, roster: r, flights, duties });
+  }
+  return out;
+}
+
+/** Moves the month's drafts into the pilots' rosters, marks the month published and notifies each pilot. */
+export async function publishMonth(month, label) {
+  const drafts = await monthDrafts(month);
+  const ops = [];
+  for (const d of drafts) {
+    for (const [list, live, plan] of [[d.flights, 'flights', 'planFlights'], [d.duties, 'duties', 'planDuties']]) {
+      for (const doc of list) {
+        ops.push({ type: 'set', path: ['rosters', d.rid, live, doc.id], data: { ...doc.data, updatedAt: cloud.serverTime(), updatedBy: state.user.uid } });
+        ops.push({ type: 'delete', path: ['rosters', d.rid, plan, doc.id] });
+      }
+    }
+    const parts = [d.flights.length && `${d.flights.length} flight${d.flights.length === 1 ? '' : 's'}`, d.duties.length && `${d.duties.length} dut${d.duties.length === 1 ? 'y' : 'ies'}`].filter(Boolean).join(' and ');
+    ops.push(noteOp({ toRoster: d.rid, type: 'published', title: `Your roster for ${label} is published`, body: `OCC published ${parts}.`, link: { view: 'calendar', rosterId: d.rid, month } }));
+  }
+  ops.push({ type: 'update', path: ['planning', month], data: { status: 'published', publishedAt: nowMs(), publishedBy: me() } });
+  await cloud.commit(ops);
+  return drafts;
+}
+
+// ---------------------------------------------------------------- flight reports (pilot → OCC review)
+
+export function reportFor(flightId) { return state.reports.get(flightId) || null; }
+export function pendingReports() { return state.pendingReports; }
+
+/** Pilot submits (or, after a rejection, resubmits with an explanation) the report of a flown flight. */
+export async function submitReport(f, pilotComment = '') {
+  const rid = state.rosterId;
+  const cur = reportFor(f.id);
+  const who = rosterPilotName() || me();
+  const entry = { at: nowMs(), by: who, action: cur ? 'resubmitted' : 'submitted', comment: pilotComment };
+  const data = {
+    rosterId: rid, flightId: f.id, flightNumber: f.flightNumber || '', route: routeLabel(f), date: f.schedOut,
+    pilotName: who, username: state.roster?.username || me(), status: 'submitted', pilotComment,
+    occComment: cur?.occComment || '', submittedAt: nowMs(), reviewedAt: cur?.reviewedAt || 0, reviewedBy: cur?.reviewedBy || '',
+    history: [...(cur?.history || []), entry],
+  };
+  await cloud.commit([
+    { type: 'set', path: ['reports', `${rid}_${f.id}`], data },
+    noteOp({
+      toRole: 'staff', type: 'report',
+      title: `Flight report ${cur ? 'resubmitted' : 'submitted'}: ${f.flightNumber} ${routeLabel(f)}`,
+      body: `${who} · ${fmtUtc(f.schedOut, false)}${pilotComment ? ` – "${pilotComment}"` : ''}`,
+      link: { view: 'flight', rosterId: rid, flightId: f.id },
+    }),
+  ]);
+}
+
+/** OCC accepts or rejects a report; the pilot is notified. */
+export async function reviewReport(rep, decision, comment = '') {
+  const entry = { at: nowMs(), by: me(), action: decision, comment };
+  await cloud.commit([
+    { type: 'update', path: ['reports', rep.id], data: { status: decision, occComment: comment, reviewedAt: nowMs(), reviewedBy: me(), history: [...(rep.history || []), entry] } },
+    noteOp({
+      toRoster: rep.rosterId, type: decision === 'accepted' ? 'report-accepted' : 'report-rejected',
+      title: decision === 'accepted' ? `Flight report accepted: ${rep.flightNumber} ${rep.route}` : `Flight report rejected: ${rep.flightNumber} ${rep.route} – explanation needed`,
+      body: comment || (decision === 'accepted' ? 'Accepted by OCC.' : ''),
+      link: { view: 'flight', rosterId: rep.rosterId, flightId: rep.flightId },
+    }),
+  ]);
 }

@@ -109,6 +109,34 @@ export function confirmDialog(message, { title = 'Please confirm', okText = 'OK'
   });
 }
 
+/** Asks for a text (e.g. a comment). Resolves with the text, or null when dismissed. */
+export function promptDialog(message, { title = 'Comment', label = 'Comment', okText = 'OK', required = false, danger = false, value = '' } = {}) {
+  return new Promise((resolve) => {
+    let result = null;
+    const m = openModal({
+      title,
+      size: 'sm',
+      body: `<form class="form-stack" data-prompt>${message ? `<p>${esc(message)}</p>` : ''}
+        <label class="field"><span>${esc(label)}${required ? '' : ' <em>optional</em>'}</span><textarea name="text" rows="3" maxlength="1000">${esc(value)}</textarea></label>
+        <p class="form-error" hidden></p></form>`,
+      footer: `<button class="btn btn-ghost" data-act="cancel">Cancel</button>
+               <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-act="ok">${esc(okText)}</button>`,
+      onClose: () => resolve(result),
+    });
+    const f = m.el.querySelector('[data-prompt]');
+    const ok = () => {
+      const text = f.text.value.trim();
+      if (required && !text) { const e = f.querySelector('.form-error'); e.textContent = `Enter a ${label.toLowerCase()}.`; e.hidden = false; return; }
+      result = text;
+      m.close();
+    };
+    f.addEventListener('submit', (e) => { e.preventDefault(); ok(); });
+    m.el.querySelector('[data-act=cancel]').onclick = () => m.close();
+    m.el.querySelector('[data-act=ok]').onclick = ok;
+    f.text.focus();
+  });
+}
+
 /** Dialog with several choices. Resolves with the chosen value, or null when dismissed. */
 export function choiceDialog(message, choices, { title = 'Choose' } = {}) {
   return new Promise((resolve) => {

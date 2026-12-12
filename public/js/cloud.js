@@ -257,6 +257,14 @@ export function watchCollection(path, onChanges, onError) {
   }, onError);
 }
 
+/** Like watchCollection, limited to documents whose `field` equals `value`. */
+export function watchWhere(path, field, value, onChanges, onError) {
+  const q = fb.query(fb.collection(db, ...path), fb.where(field, '==', value));
+  return fb.onSnapshot(q, (snap) => {
+    onChanges(snap.docChanges().map((c) => ({ type: c.type, id: c.doc.id, data: c.doc.data() })), snap);
+  }, onError);
+}
+
 export async function readDoc(path) {
   const snap = await fb.getDoc(fb.doc(db, ...path));
   return snap.exists() ? snap.data() : null;

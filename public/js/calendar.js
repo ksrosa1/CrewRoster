@@ -19,6 +19,24 @@ const ui = {
 let root = null;
 
 function monthStartKey(key) { return key.slice(0, 8) + '01'; }
+
+/** Shows a month ('YYYY-MM') in the month view (used by OCC planning and notifications). */
+export function showMonth(month) {
+  if (!/^\d{4}-\d{2}$/.test(month || '')) return;
+  ui.cursor = month + '-01';
+  ui.mode = 'month';
+  sessionStorage.setItem('cal-mode', 'month');
+}
+
+function planningBanner() {
+  const m = ui.cursor.slice(0, 7);
+  if (store.monthStatus(m) !== 'planning') return '';
+  const name = `${MONTHS_LONG[+m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
+  if (store.isStaff() && store.rosterId() !== store.ownRosterId()) {
+    return `<p class="draft-banner">${esc(name)} is being planned: flights and duties you add now are <b>drafts</b> (dashed) that the pilot cannot see until the month is published in the <b>OCC</b> tab.</p>`;
+  }
+  return `<p class="plan-banner">OCC is preparing your roster for ${esc(name)}. It appears here when it is published – you will get a notification.</p>`;
+}
 function weekStartKey(key) {
   const ws = store.settings().weekStart ?? 1;
   const diff = (dowOfKey(key) - ws + 7) % 7;
@@ -331,6 +349,7 @@ export function render(el) {
             ${['month', 'week', 'list'].map((m) => `<button class="${ui.mode === m ? 'active' : ''}" data-mode="${m}">${m[0].toUpperCase() + m.slice(1)}</button>`).join('')}
           </div>
         </div>
+        ${planningBanner()}
         ${ui.mode === 'month' ? monthHtml(byDay) : ui.mode === 'week' ? weekHtml() : listHtml(byDay)}
       </div>
       <aside class="cal-side">${sidebarHtml()}</aside>
@@ -338,6 +357,9 @@ export function render(el) {
 
   const ws = $('.week-scroll', el);
   if (ws) ws.scrollTop = scrollTop ?? 6 * HOUR_PX;
+  // OCC drafts (not yet published to the pilot) are drawn dashed
+  $$('[data-flight]', el).forEach((b) => { if (store.getFlight(b.dataset.flight)?._draft) b.classList.add('is-draft'); });
+  $$('[data-duty]', el).forEach((b) => { if (store.getDuty(b.dataset.duty)?._draft) b.classList.add('is-draft'); });
   if (!el.dataset.bound) bindOnce(el);
 }
 

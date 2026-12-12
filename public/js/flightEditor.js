@@ -12,6 +12,7 @@ import {
 } from './time.js';
 import { hasCoords, gcDistanceNm } from './geo.js';
 import { dispatchUrl, fetchLatestOfp, applyOfp, ofpSummaryHtml } from './simbrief.js';
+import { openDefectReport, aircraftStateBadge } from './defects.js';
 
 // ---------------------------------------------------------------- airport input widget
 
@@ -148,41 +149,57 @@ function airlineOptionsHtml(sel) {
 
 /**
  * Links airline, flight number and aircraft fields: the airline is recognised from the flight number,
- * a new airline puts its prefix on the flight number, and picking an aircraft of its fleet fills type and registration.
+ * a new airline puts its prefix on the flight number, and the registration list shows the airline's aircraft
+ * (aircraft can be shared by several airlines). Picking a registration fills the aircraft type.
  */
 function bindAirlineFields(form) {
-  const pickField = $('#fleet-pick-field', form);
   const hint = $('#fleet-pick-hint', form);
+  const manual = $('#reg-manual-field', form);
+  const OTHER = '__other';
   let lastAirline = store.airline(form.airline.value);
 
-  const renderFleet = () => {
-    const a = store.airline(form.airline.value);
+  const stateLabel = (a) => ({ aog: ' – AOG', out: ' – out of service' }[store.aircraftState(a)] || '');
+  const renderRegs = () => {
+    const iata = form.airline.value;
     const reg = form.registration.value.trim().toUpperCase();
-    const fleet = (a?.fleet || []).filter((x) => x.active !== false || x.reg === reg);
-    pickField.hidden = !fleet.length;
-    hint.hidden = !!fleet.length || !form.airline.value;
-    hint.innerHTML = a ? `${esc(a.iata)} has no aircraft in the fleet database yet – enter type and registration below${store.canEditFleet() ? ' or add them in the <b>Fleet</b> tab' : ''}.` : '';
-    if (!fleet.length) { form.fleetPick.innerHTML = ''; return; }
-    const types = [...new Set(fleet.map((x) => x.type))];
-    form.fleetPick.innerHTML = `<option value="">— choose an aircraft (or enter below) —</option>
-      ${types.map((t) => `<optgroup label="${esc(t)}">${fleet.filter((x) => x.type === t).map((x) => `
-        <option value="${esc(x.reg)}" ${x.reg === reg ? 'selected' : ''}>${esc(x.reg)} · ${esc(x.type)}${x.name ? ' · ' + esc(x.name) : ''}${x.active === false ? ' (out of service)' : ''}</option>`).join('')}</optgroup>`).join('')}`;
-    if (!fleet.some((x) => x.reg === reg)) form.fleetPick.value = '';
+    const pool = iata ? store.aircraftForAirline(iata) : store.aircraft();
+    const list = pool.filter((a) => store.aircraftState(a) !== 'out' || a.reg === reg);
+    const types = [...new Set(list.map((a) => a.type))];
+    const inList = list.some((a) => a.reg === reg);
+    form.regPick.innerHTML = `<option value="">${list.length ? '— choose a registration —' : '— no aircraft in the list —'}</option>
+      ${types.map((t) => `<optgroup label="${esc(t)}">${list.filter((a) => a.type === t).map((a) => `
+        <option value="${esc(a.reg)}" ${a.reg === reg ? 'selected' : ''} ${store.aircraftState(a) !== 'ok' && a.reg !== reg ? 'disabled' : ''}>${esc(a.reg)} · ${esc(a.type)}${a.name ? ' · ' + esc(a.name) : ''}${stateLabel(a)}${store.openDefects(a.reg).length ? ' ⚠' : ''}</option>`).join('')}</optgroup>`).join('')}
+      <option value="${OTHER}" ${reg && !inList ? 'selected' : ''}>Other registration (type it in)…</option>`;
+    manual.hidden = form.regPick.value !== OTHER;
+    const a = store.aircraftByReg(reg);
+    const notes = [];
+    if (!list.length) notes.push(iata ? `${esc(iata)} has no aircraft in the fleet database yet${store.canEditFleet() ? ' – add them in the <b>Fleet</b> tab' : ''}.` : 'The fleet database has no aircraft yet.');
+    if (a && store.aircraftState(a) === 'aog') notes.push(`<span class="danger-text">${esc(a.reg)} is AOG${a.statusNote ? ': ' + esc(a.statusNote) : ''}.</span>`);
+    if (a && store.aircraftState(a) === 'out') notes.push(`<span class="danger-text">${esc(a.reg)} is out of service.</span>`);
+    const open = a ? store.openDefects(a.reg) : [];
+    if (open.length) notes.push(`${esc(a.reg)} has ${open.length} open defect${open.length === 1 ? '' : 's'}: ${open.map((d) => `ATA ${esc(d.ata)} ${esc(d.description)}`).join('; ')}`);
+    hint.innerHTML = notes.join(' ');
+    hint.hidden = !notes.length;
   };
 
-  form.fleetPick.addEventListener('change', () => {
-    const a = store.airline(form.airline.value);
-    const x = a?.fleet.find((y) => y.reg === form.fleetPick.value);
-    if (!x) return;
-    form.aircraftType.value = x.type;
-    form.registration.value = x.reg;
+  form.regPick.addEventListener('change', () => {
+    const v = form.regPick.value;
+    if (v === OTHER) {
+      if (store.aircraftByReg(form.registration.value)) form.registration.value = '';
+      manual.hidden = false;
+      form.registration.focus();
+      return;
+    }
+    form.registration.value = v;
+    const a = store.aircraftByReg(v);
+    if (a) form.aircraftType.value = a.type;
+    renderRegs();
   });
   form.registration.addEventListener('change', () => {
     form.registration.value = form.registration.value.trim().toUpperCase();
-    const a = store.airline(form.airline.value);
-    const x = a?.fleet.find((y) => y.reg === form.registration.value);
-    if (x && !form.aircraftType.value) form.aircraftType.value = x.type;
-    renderFleet();
+    const a = store.aircraftByReg(form.registration.value);
+    if (a && !form.aircraftType.value) form.aircraftType.value = a.type;
+    renderRegs();
   });
 
   form.airline.addEventListener('change', () => {
@@ -196,7 +213,7 @@ function bindAirlineFields(form) {
     }
     form.flightNumber.placeholder = `${prefixOf(a) || 'LOT'}123`;
     lastAirline = a;
-    renderFleet();
+    renderRegs();
   });
 
   form.flightNumber.addEventListener('change', () => {
@@ -204,11 +221,11 @@ function bindAirlineFields(form) {
     if (hit && hit.iata !== form.airline.value) {
       form.airline.value = hit.iata;
       lastAirline = hit;
-      renderFleet();
+      renderRegs();
     }
   });
 
-  renderFleet();
+  renderRegs();
 }
 
 /**
@@ -249,13 +266,13 @@ export function openFlightEditor(flight, opts = {}) {
         <label class="field"><span>Block</span>
           <input name="block" class="mono" placeholder="h:mm" value="${esc(fmtDur(blockMin))}"></label>
       </div>
-      <label class="field span-2" id="fleet-pick-field"><span>Aircraft from fleet</span>
-        <select name="fleetPick"></select></label>
-      <p class="hint fleet-pick-hint" id="fleet-pick-hint" hidden></p>
+      <label class="field"><span>Registration</span>
+        <select name="regPick" class="mono"></select></label>
       <label class="field"><span>Aircraft type (ICAO)</span>
         <input name="aircraftType" class="mono upper" placeholder="A20N, B738…" maxlength="4" value="${esc(base.aircraftType || '')}"></label>
-      <label class="field"><span>Registration <em>optional</em></span>
+      <label class="field" id="reg-manual-field" hidden><span>Registration (not in the list)</span>
         <input name="registration" class="mono upper" placeholder="SP-LWA" value="${esc(base.registration || '')}"></label>
+      <p class="hint fleet-pick-hint" id="fleet-pick-hint" hidden></p>
       <label class="field span-2"><span>Route <em>optional</em></span>
         <input name="route" class="mono upper" placeholder="SID DCT WPT UL123 WPT STAR" value="${esc(base.route || '')}"></label>
       <label class="field span-2"><span>Notes</span>
@@ -426,6 +443,13 @@ function delayText(min) {
   return r > 0 ? `<span class="delta ${r > 15 ? 'late' : 'ok'}">+${fmtDur(r)} late</span>` : `<span class="delta ok">${fmtDur(-r)} early</span>`;
 }
 
+/** AOG / out-of-service badge and open-defect count of the flight's aircraft. */
+function aircraftFlags(f) {
+  const ac = store.aircraftByReg(f.registration);
+  const n = ac ? store.openDefects(ac.reg).length : 0;
+  return `${ac && store.aircraftState(ac) !== 'ok' ? aircraftStateBadge(ac) : ''}${n ? ` <span class="ac-state aog">${n} open defect${n === 1 ? '' : 's'}</span>` : ''}`;
+}
+
 function detailsHtml(f) {
   const st = store.flightStatus(f);
   const dist = store.distanceNm(f);
@@ -465,15 +489,18 @@ function detailsHtml(f) {
       </div>
     </div>
 
+    ${f._draft ? '<p class="draft-banner">Draft – planned by OCC and not yet visible to the pilot. It is published with the month.</p>' : ''}
     <div class="detail-meta">
       <div><span class="muted">Date</span><b>${esc(fmtDate(f.schedOut))}</b></div>
       <div><span class="muted">Airline</span><b>${(() => { const al = store.flightAirline(f); return al ? `<span class="mono">${esc(al.iata)}</span> ${esc(al.name || '')}` : esc(f.airline || '–'); })()}</b></div>
-      <div><span class="muted">Aircraft</span><b class="mono">${esc(f.aircraftType || '–')}${f.registration ? ' · ' + esc(f.registration) : ''}</b></div>
+      <div><span class="muted">Aircraft</span><b class="mono">${esc(f.aircraftType || '–')}${f.registration ? ' · ' + esc(f.registration) : ''}</b>
+        <span id="ac-flags">${aircraftFlags(f)}</span>
+        <button type="button" class="link-btn small" data-act="defect">Report defect…</button></div>
       <div><span class="muted">Departure</span><b>${esc(relativeFromNow(f.schedOut))}</b></div>
       ${f.route ? `<div class="span-all"><span class="muted">Route</span><b class="mono route-text">${esc(f.route)}</b></div>` : ''}
     </div>
 
-    <section class="panel-section">
+    <section class="panel-section" id="oooi-section">
       <div class="section-head">
         <h3>Actual times <small class="muted">(${tzLabel()})</small></h3>
         <span class="muted small">Enter times as you fly – a day change is detected automatically.</span>
@@ -492,6 +519,8 @@ function detailsHtml(f) {
       <div class="delay-box" id="delay-box"></div>
       <div class="oooi-summary" id="oooi-summary"></div>
     </section>
+
+    <section class="panel-section report-section" id="report-section"></section>
 
     <section class="panel-section">
       <div class="section-head">
@@ -652,6 +681,7 @@ export function openFlightDetails(id) {
       <button class="btn btn-ghost" data-act="edit">Edit flight</button>
       <button class="btn btn-primary" data-act="save">Save</button>`,
     onClose: () => {
+      unsubStore();
       if (dirty) {
         store.saveFlight(f);
         toast('Actual times saved.', 'success');
@@ -659,11 +689,80 @@ export function openFlightDetails(id) {
     },
   });
 
+  const renderReport = () => {
+    const box = $('#report-section', m.el);
+    if (!box) return;
+    if (f._draft || f.cancelled) { box.hidden = true; return; }
+    box.hidden = false;
+    const rep = store.reportFor(f.id);
+    const own = store.rosterId() === store.ownRosterId();
+    const staff = store.isStaff();
+    const flown = store.flightStatus(f) === 'completed';
+    const st = rep?.status || '';
+    const badge = { submitted: '<span class="rep-badge submitted">Submitted – awaiting OCC review</span>', accepted: '<span class="rep-badge accepted">Accepted by OCC</span>', rejected: '<span class="rep-badge rejected">Rejected by OCC</span>' }[st] || '<span class="rep-badge">Not submitted</span>';
+    const when = (ms) => (ms ? new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+    let body = '';
+    if (!st) {
+      body = own
+        ? (flown ? '<p class="muted small">Check the actual times, delay codes and remarks, then send the report to OCC.</p><button class="btn btn-primary btn-sm" data-rep="submit">Submit report to OCC</button>'
+          : '<p class="muted small">Enter the actual times (at least landing / on-block) to submit the flight report.</p>')
+        : '<p class="muted small">The pilot has not submitted the report yet.</p>';
+    } else if (st === 'submitted') {
+      body = staff
+        ? `<label class="field"><span>Comment to the pilot <em>required when rejecting</em></span><textarea rows="2" data-rep-comment maxlength="1000"></textarea></label>
+           <div class="btn-row"><button class="btn btn-primary btn-sm" data-rep="accept">Accept</button><button class="btn btn-ghost btn-sm danger-text" data-rep="reject">Reject…</button></div>`
+        : '<p class="muted small">OCC will review the report. You will get a notification.</p>';
+    } else if (st === 'rejected') {
+      body = `<p class="occ-comment">OCC: ${esc(rep.occComment || '')} <span class="muted small">– ${esc(rep.reviewedBy || '')}, ${esc(when(rep.reviewedAt))}</span></p>`
+        + (own ? `<label class="field"><span>Your explanation (required)</span><textarea rows="3" data-rep-comment maxlength="1000" placeholder="Explain or describe what you corrected"></textarea></label>
+             <button class="btn btn-primary btn-sm" data-rep="resubmit">Resubmit report</button>`
+          : staff ? '<p class="muted small">Waiting for the pilot\'s explanation.</p><button class="btn btn-ghost btn-sm" data-rep="accept">Accept anyway</button>' : '');
+    } else if (st === 'accepted') {
+      body = `${rep.occComment ? `<p class="occ-comment">OCC: ${esc(rep.occComment)}</p>` : ''}<p class="muted small">Accepted by ${esc(rep.reviewedBy || 'OCC')}, ${esc(when(rep.reviewedAt))}.${own && !staff ? ' The logged times are locked.' : ''}</p>`;
+    }
+    const hist = (rep?.history || []).map((h) => `<li><b>${esc(h.action)}</b> · ${esc(h.by)} · ${esc(when(h.at))}${h.comment ? ` – ${esc(h.comment)}` : ''}</li>`).join('');
+    box.innerHTML = `<div class="section-head"><h3>Flight report</h3>${badge}</div>${body}
+      ${hist ? `<details class="rep-history"><summary class="small muted">History</summary><ul class="small">${hist}</ul></details>` : ''}
+      <p class="form-error" data-rep-error hidden></p>`;
+    // an accepted report locks the pilot's log entries
+    const locked = st === 'accepted' && !staff;
+    $$('#oooi-section input, #oooi-section select, #oooi-section button', m.el).forEach((x) => { x.disabled = locked; });
+    $$('[data-rep]', box).forEach((b) => b.addEventListener('click', () => reportAction(b.dataset.rep, b)));
+  };
+  const reportAction = async (act, btn) => {
+    const box = $('#report-section', m.el);
+    const err = $('[data-rep-error]', box);
+    const comment = ($('[data-rep-comment]', box)?.value || '').trim();
+    const fail = (t) => { err.textContent = t; err.hidden = false; };
+    if ((act === 'reject' || act === 'resubmit') && !comment) return fail(act === 'reject' ? 'Write the reason for rejecting the report.' : 'Write your explanation before resubmitting.');
+    if (act === 'submit' || act === 'resubmit') {
+      if (!validateBeforeClose()) return;
+      if (dirty) { store.saveFlight(f); dirty = false; }
+    }
+    btn.disabled = true;
+    try {
+      if (act === 'submit' || act === 'resubmit') await store.submitReport(f, comment);
+      else await store.reviewReport(store.reportFor(f.id), act === 'accept' ? 'accepted' : 'rejected', comment);
+      toast({ submit: 'Report sent to OCC.', resubmit: 'Report resubmitted to OCC.', accept: 'Report accepted – the pilot is notified.', reject: 'Report rejected – the pilot is notified.' }[act], 'success');
+    } catch (ex) {
+      btn.disabled = false;
+      fail(ex.message);
+    }
+    renderReport();
+  };
+  let lastFlown = null;
+  const unsubStore = store.subscribe((type) => {
+    if (type === 'reports') renderReport();
+    if (type === 'fleet') { const el = $('#ac-flags', m.el); if (el) el.innerHTML = aircraftFlags(f); }
+  });
+
   const render = () => {
     m.body.innerHTML = detailsHtml(f);
     $('[data-act=cancel-flight]', m.el).textContent = f.cancelled ? 'Reinstate flight' : 'Cancel flight';
     updateSummary();
     bind();
+    renderReport();
+    $('[data-act=defect]', m.el)?.addEventListener('click', () => openDefectReport({ reg: f.registration, flight: f }));
   };
   const updateSummary = () => {
     const box = $('#oooi-summary', m.el);
@@ -671,6 +770,8 @@ export function openFlightDetails(id) {
     const badge = $('.hero-mid .badge', m.el);
     if (badge) badge.outerHTML = statusBadge(store.flightStatus(f));
     $$('[data-off]', m.el).forEach((el) => { el.textContent = dayOffset(f[el.dataset.off], f.schedOut); });
+    const flown = store.flightStatus(f) === 'completed';
+    if (flown !== lastFlown) { lastFlown = flown; renderReport(); }
     const dep = `${departureDelay(f)}|${f.cancelled}`;
     if (dep !== lastDep || !$('#delay-box', m.el)?.dataset.ready) {
       lastDep = dep;

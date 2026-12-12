@@ -78,6 +78,67 @@ service cloud.firestore {
       allow delete: if isStaff();
     }
 
+    // Aircraft shared by airlines (aircraft/{REGISTRATION}); OCC sets AOG / out of service.
+    match /aircraft/{reg} {
+      allow read: if active();
+      allow create, update: if isStaff()
+        && request.resource.data.reg == reg
+        && request.resource.data.keys().hasOnly(['reg', 'type', 'name', 'airlines', 'inService', 'status', 'statusNote', 'statusAt', 'statusBy', 'updatedAt', 'updatedBy'])
+        && request.resource.data.airlines is list
+        && request.resource.data.status in ['ok', 'aog'];
+      allow delete: if isStaff();
+    }
+
+    // Defects (ATA 100 chapter). Anyone signed in reports one; OCC handles it.
+    match /defects/{id} {
+      allow read: if active();
+      allow create: if active()
+        && request.resource.data.reportedBy == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.keys().hasOnly(['reg', 'type', 'ata', 'section', 'description', 'status', 'reportedBy', 'reporterName', 'username', 'rosterId', 'flightId', 'flightNumber', 'at'])
+        && request.resource.data.description is string && request.resource.data.description.size() <= 2000;
+      allow update: if isStaff();
+      allow delete: if isAdmin();
+    }
+
+    // Monthly planning state (planning/{YYYY-MM}): pilots see whether a month is still being planned.
+    match /planning/{month} {
+      allow read: if active();
+      allow write: if isStaff();
+    }
+
+    // Notifications: to OCC/admins (toRole 'staff') or to the pilot of a roster (toRoster).
+    match /notifications/{id} {
+      allow read: if isStaff() || (active() && ownsRoster(resource.data.toRoster));
+      allow create: if active()
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.keys().hasOnly(['type', 'title', 'body', 'link', 'by', 'byName', 'at', 'toRole', 'toRoster', 'read', 'readBy'])
+        && ((request.resource.data.get('toRole', '') == 'staff' && !('toRoster' in request.resource.data))
+            || (isStaff() && ('toRoster' in request.resource.data) && request.resource.data.toRoster is string && !('toRole' in request.resource.data)));
+      allow update: if (isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy']))
+        || (active() && ownsRoster(resource.data.get('toRoster', ''))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']));
+      allow delete: if isAdmin();
+    }
+
+    // Flight reports (reports/{rosterId}_{flightId}): the pilot submits, OCC accepts or rejects;
+    // after a rejection the pilot resubmits with an explanation. An accepted report stays accepted.
+    match /reports/{id} {
+      allow read: if isStaff() || (active() && ownsRoster(resource.data.rosterId));
+      allow create: if ownsRoster(request.resource.data.rosterId)
+        && id == request.resource.data.rosterId + '_' + request.resource.data.flightId
+        && request.resource.data.status == 'submitted';
+      allow update: if (isStaff() && request.resource.data.status in ['accepted', 'rejected', 'submitted']
+            && request.resource.data.rosterId == resource.data.rosterId)
+        || (ownsRoster(resource.data.rosterId)
+            && resource.data.status in ['submitted', 'rejected']
+            && request.resource.data.status == 'submitted'
+            && request.resource.data.rosterId == resource.data.rosterId
+            && request.resource.data.occComment == resource.data.occComment
+            && (resource.data.status != 'rejected' || request.resource.data.pilotComment.size() > 0));
+      allow delete: if isStaff();
+    }
+
     match /rosters/{rid} {
       allow read: if ownsRoster(rid) || isStaff();
       allow create, delete: if isAdmin();
@@ -101,6 +162,15 @@ service cloud.firestore {
         allow read: if ownsRoster(rid) || isStaff();
         allow create, update: if (ownsRoster(rid) || isStaff()) && validItem();
         allow delete: if ownsRoster(rid) || isStaff();
+      }
+      // OCC drafts of a month being planned: invisible to the pilot until published
+      match /planFlights/{id} {
+        allow read, delete: if isStaff();
+        allow create, update: if isStaff() && validItem();
+      }
+      match /planDuties/{id} {
+        allow read, delete: if isStaff();
+        allow create, update: if isStaff() && validItem();
       }
     }
   }
