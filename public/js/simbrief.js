@@ -119,6 +119,8 @@ export function applyOfp(f, ofp, { updateSchedule = false, overwriteAirports = f
     if (!f.aircraftType) f.aircraftType = ofp.aircraftType;
     if (!f.registration) f.registration = ofp.registration;
   }
+  if (!f.airline) f.airline = store.matchAirline(f.flightNumber)?.iata || '';
+  if (!f.network) f.network = store.settings().defaultNetwork || 'VATSIM';
   if (updateSchedule && ofp.schedOut && ofp.schedIn) {
     f.schedOut = ofp.schedOut;
     f.schedIn = ofp.schedIn;

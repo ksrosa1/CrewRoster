@@ -131,6 +131,86 @@ function nextFlightNumber(fn) {
   return m[1] + n;
 }
 
+// ---------------------------------------------------------------- airline & fleet fields
+
+/** Flight number prefix of an airline: its ICAO code, or the IATA code when no ICAO code is known. */
+const prefixOf = (a) => (a ? a.icao || a.iata : '');
+
+function airlineOptionsHtml(sel) {
+  const { mine, other } = store.airlinesForRoster();
+  const opt = (a) => `<option value="${esc(a.iata)}" ${a.iata === sel ? 'selected' : ''}>${esc(a.iata)}${a.icao ? ' / ' + esc(a.icao) : ''} – ${esc(a.name || '')}</option>`;
+  const known = [...mine, ...other].some((a) => a.iata === sel);
+  return `<option value="">— none —</option>
+    ${sel && !known ? `<option value="${esc(sel)}" selected>${esc(sel)} (not in fleet database)</option>` : ''}
+    ${mine.length ? `<optgroup label="Your airlines">${mine.map(opt).join('')}</optgroup>` : ''}
+    ${other.length ? `<optgroup label="${mine.length ? 'Other airlines' : 'Airlines'}">${other.map(opt).join('')}</optgroup>` : ''}`;
+}
+
+/**
+ * Links airline, flight number and aircraft fields: the airline is recognised from the flight number,
+ * a new airline puts its prefix on the flight number, and picking an aircraft of its fleet fills type and registration.
+ */
+function bindAirlineFields(form) {
+  const pickField = $('#fleet-pick-field', form);
+  const hint = $('#fleet-pick-hint', form);
+  let lastAirline = store.airline(form.airline.value);
+
+  const renderFleet = () => {
+    const a = store.airline(form.airline.value);
+    const reg = form.registration.value.trim().toUpperCase();
+    const fleet = (a?.fleet || []).filter((x) => x.active !== false || x.reg === reg);
+    pickField.hidden = !fleet.length;
+    hint.hidden = !!fleet.length || !form.airline.value;
+    hint.innerHTML = a ? `${esc(a.iata)} has no aircraft in the fleet database yet – enter type and registration below${store.canEditFleet() ? ' or add them in the <b>Fleet</b> tab' : ''}.` : '';
+    if (!fleet.length) { form.fleetPick.innerHTML = ''; return; }
+    const types = [...new Set(fleet.map((x) => x.type))];
+    form.fleetPick.innerHTML = `<option value="">— choose an aircraft (or enter below) —</option>
+      ${types.map((t) => `<optgroup label="${esc(t)}">${fleet.filter((x) => x.type === t).map((x) => `
+        <option value="${esc(x.reg)}" ${x.reg === reg ? 'selected' : ''}>${esc(x.reg)} · ${esc(x.type)}${x.name ? ' · ' + esc(x.name) : ''}${x.active === false ? ' (out of service)' : ''}</option>`).join('')}</optgroup>`).join('')}`;
+    if (!fleet.some((x) => x.reg === reg)) form.fleetPick.value = '';
+  };
+
+  form.fleetPick.addEventListener('change', () => {
+    const a = store.airline(form.airline.value);
+    const x = a?.fleet.find((y) => y.reg === form.fleetPick.value);
+    if (!x) return;
+    form.aircraftType.value = x.type;
+    form.registration.value = x.reg;
+  });
+  form.registration.addEventListener('change', () => {
+    form.registration.value = form.registration.value.trim().toUpperCase();
+    const a = store.airline(form.airline.value);
+    const x = a?.fleet.find((y) => y.reg === form.registration.value);
+    if (x && !form.aircraftType.value) form.aircraftType.value = x.type;
+    renderFleet();
+  });
+
+  form.airline.addEventListener('change', () => {
+    const a = store.airline(form.airline.value);
+    const fn = form.flightNumber.value.trim().toUpperCase();
+    const oldPrefix = prefixOf(lastAirline);
+    const digits = fn.match(/\d.*$/)?.[0] || '';
+    if (a && (!fn || /^[A-Z]+$/.test(fn) || (lastAirline && (fn.startsWith(lastAirline.icao || '#') || fn.startsWith(lastAirline.iata))))) {
+      const rest = oldPrefix && fn.startsWith(oldPrefix) ? fn.slice(oldPrefix.length) : (lastAirline && fn.startsWith(lastAirline.iata) ? fn.slice(lastAirline.iata.length) : digits);
+      form.flightNumber.value = prefixOf(a) + (/^\d/.test(rest) ? rest : '');
+    }
+    form.flightNumber.placeholder = `${prefixOf(a) || 'LOT'}123`;
+    lastAirline = a;
+    renderFleet();
+  });
+
+  form.flightNumber.addEventListener('change', () => {
+    const hit = store.matchAirline(form.flightNumber.value);
+    if (hit && hit.iata !== form.airline.value) {
+      form.airline.value = hit.iata;
+      lastAirline = hit;
+      renderFleet();
+    }
+  });
+
+  renderFleet();
+}
+
 /**
  * Opens the create/edit flight form.
  * @param {object} [flight] existing flight to edit
@@ -143,11 +223,18 @@ export function openFlightEditor(flight, opts = {}) {
   const defDate = opts.date || todayKey();
   const blockMin = base.schedOut && base.schedIn ? diffMin(base.schedOut, base.schedIn) : (s.defaultBlockMinutes || 120);
   const homeAp = s.homeBase ? { icao: s.homeBase } : null;
+  const ownAirlines = store.airlinesForRoster().mine;
+  const initAirline = base.airline || store.matchAirline(base.flightNumber)?.iata || (isNew && !base.flightNumber ? ownAirlines[0]?.iata || '' : '');
+  const initNetwork = store.flightNetwork(base) || s.defaultNetwork || 'VATSIM';
 
   const body = `
     <form id="flight-form" class="form-grid" autocomplete="off">
+      <label class="field"><span>Airline</span>
+        <select name="airline">${airlineOptionsHtml(initAirline)}</select></label>
+      <label class="field"><span>Network</span>
+        <select name="network">${store.NETWORKS.map((n) => `<option ${n === initNetwork ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="field"><span>Flight number</span>
-        <input name="flightNumber" class="mono upper" placeholder="${esc((s.airlineIcao || 'LOT') + '123')}" value="${esc(base.flightNumber || (isNew && s.airlineIcao ? s.airlineIcao : ''))}" required></label>
+        <input name="flightNumber" class="mono upper" placeholder="${esc((prefixOf(store.airline(initAirline)) || s.airlineIcao || 'LOT') + '123')}" value="${esc(base.flightNumber || (isNew ? prefixOf(store.airline(initAirline)) || s.airlineIcao || '' : ''))}" required></label>
       <label class="field"><span>ATC callsign <em>optional</em></span>
         <input name="callsign" class="mono upper" placeholder="e.g. LOT5AB" value="${esc(base.callsign || '')}"></label>
       ${airportFieldHtml('origin', 'From', base.origin || (isNew ? homeAp : null))}
@@ -162,6 +249,9 @@ export function openFlightEditor(flight, opts = {}) {
         <label class="field"><span>Block</span>
           <input name="block" class="mono" placeholder="h:mm" value="${esc(fmtDur(blockMin))}"></label>
       </div>
+      <label class="field span-2" id="fleet-pick-field"><span>Aircraft from fleet</span>
+        <select name="fleetPick"></select></label>
+      <p class="hint fleet-pick-hint" id="fleet-pick-hint" hidden></p>
       <label class="field"><span>Aircraft type (ICAO)</span>
         <input name="aircraftType" class="mono upper" placeholder="A20N, B738…" maxlength="4" value="${esc(base.aircraftType || '')}"></label>
       <label class="field"><span>Registration <em>optional</em></span>
@@ -169,7 +259,7 @@ export function openFlightEditor(flight, opts = {}) {
       <label class="field span-2"><span>Route <em>optional</em></span>
         <input name="route" class="mono upper" placeholder="SID DCT WPT UL123 WPT STAR" value="${esc(base.route || '')}"></label>
       <label class="field span-2"><span>Notes</span>
-        <textarea name="notes" rows="2" placeholder="Gate, weather, event, network…">${esc(base.notes || '')}</textarea></label>
+        <textarea name="notes" rows="2" placeholder="Gate, weather, event…">${esc(base.notes || '')}</textarea></label>
       ${isNew ? `
       <details class="span-2 repeat-box">
         <summary>Repeat this flight</summary>
@@ -207,6 +297,7 @@ export function openFlightEditor(flight, opts = {}) {
     if (a && form.origin.value === a.icao) origin.get();
   });
   updateCalc();
+  bindAirlineFields(form);
 
   // STA <-> block time synchronisation
   const minutesOf = (t) => { const [h, mi] = t.split(':').map(Number); return h * 60 + mi; };
@@ -258,6 +349,8 @@ export function openFlightEditor(flight, opts = {}) {
       destination: d,
       schedOut,
       schedIn,
+      airline: form.airline.value || store.matchAirline(form.flightNumber.value)?.iata || '',
+      network: form.network.value,
       aircraftType: form.aircraftType.value.trim().toUpperCase(),
       registration: form.registration.value.trim().toUpperCase(),
       route: form.route.value.trim().toUpperCase(),
@@ -374,6 +467,7 @@ function detailsHtml(f) {
 
     <div class="detail-meta">
       <div><span class="muted">Date</span><b>${esc(fmtDate(f.schedOut))}</b></div>
+      <div><span class="muted">Airline</span><b>${(() => { const al = store.flightAirline(f); return al ? `<span class="mono">${esc(al.iata)}</span> ${esc(al.name || '')}` : esc(f.airline || '–'); })()}</b></div>
       <div><span class="muted">Aircraft</span><b class="mono">${esc(f.aircraftType || '–')}${f.registration ? ' · ' + esc(f.registration) : ''}</b></div>
       <div><span class="muted">Departure</span><b>${esc(relativeFromNow(f.schedOut))}</b></div>
       ${f.route ? `<div class="span-all"><span class="muted">Route</span><b class="mono route-text">${esc(f.route)}</b></div>` : ''}
@@ -390,8 +484,10 @@ function detailsHtml(f) {
           <input type="number" data-num="landingRate" step="1" placeholder="-150" value="${esc(f.landingRate ?? '')}"></label>
         <label class="field"><span>Fuel used (${esc(sb?.units || 'kg')})</span>
           <input type="number" data-num="fuelUsed" step="1" min="0" value="${esc(f.fuelUsed ?? '')}"></label>
-        <label class="field"><span>Network / remarks</span>
-          <input data-str="logRemarks" placeholder="VATSIM, IVAO, offline…" value="${esc(f.logRemarks || '')}"></label>
+        <label class="field"><span>Network</span>
+          <select data-str="network">${(store.flightNetwork(f) ? [] : ['']).concat(store.NETWORKS).map((n) => `<option value="${n}" ${n === store.flightNetwork(f) ? 'selected' : ''}>${n || '—'}</option>`).join('')}</select></label>
+        <label class="field"><span>Remarks</span>
+          <input data-str="logRemarks" placeholder="Event, ATC, weather…" value="${esc(f.logRemarks || '')}"></label>
       </div>
       <div class="delay-box" id="delay-box"></div>
       <div class="oooi-summary" id="oooi-summary"></div>

@@ -182,6 +182,31 @@ function aircraftRows(done) {
     .map(([k, r]) => ({ label: k, value: r.min, valueText: fmtDur(r.min), tip: `<b>${esc(k)}</b><br>${r.n} flight${r.n === 1 ? '' : 's'} · ${fmtDur(r.min)} block` }));
 }
 
+function airlineRows(done) {
+  const m = new Map();
+  for (const f of done) {
+    const a = store.flightAirline(f);
+    const k = a?.iata || f.airline || '—';
+    const r = m.get(k) || { n: 0, min: 0, name: a?.name || '' };
+    r.n++; r.min += store.blockMinutes(f) || 0;
+    m.set(k, r);
+  }
+  return [...m.entries()].sort((a, b) => b[1].min - a[1].min).slice(0, 8)
+    .map(([k, r]) => ({ label: k, value: r.min, valueText: fmtDur(r.min), tip: `<b>${esc(k)}</b> ${esc(r.name)}<br>${r.n} flight${r.n === 1 ? '' : 's'} · ${fmtDur(r.min)} block` }));
+}
+
+function networkRows(done) {
+  const m = new Map();
+  for (const f of done) {
+    const k = store.flightNetwork(f) || 'Not set';
+    const r = m.get(k) || { n: 0, min: 0 };
+    r.n++; r.min += store.blockMinutes(f) || 0;
+    m.set(k, r);
+  }
+  return [...m.entries()].sort((a, b) => b[1].n - a[1].n)
+    .map(([k, r]) => ({ label: k, value: r.n, valueText: String(r.n), tip: `<b>${esc(k)}</b><br>${r.n} flight${r.n === 1 ? '' : 's'} · ${fmtDur(r.min)} block` }));
+}
+
 function airportRows(done) {
   const m = new Map();
   for (const f of done) {
@@ -204,6 +229,7 @@ function logbookHtml(done) {
     <tr data-flight="${esc(f.id)}">
       <td>${esc(fmtDate(f.schedOut, { weekday: false }))}</td>
       <td class="mono b">${esc(f.flightNumber)}</td>
+      <td class="mono">${esc(store.flightAirline(f)?.iata || f.airline || '')}</td>
       <td class="mono">${esc(f.origin?.icao)}</td>
       <td class="mono">${esc(f.destination?.icao)}</td>
       <td class="mono">${esc(f.aircraftType || '')}</td>
@@ -216,14 +242,15 @@ function logbookHtml(done) {
       <td class="mono num">${fmtDur(diffMin(f.actualOff, f.actualOn))}</td>
       <td class="mono num">${store.distanceNm(f) ? Math.round(store.distanceNm(f)) : '–'}</td>
       <td class="mono num">${Number.isFinite(f.landingRate) ? f.landingRate : '–'}</td>
+      <td class="small">${esc(store.flightNetwork(f))}</td>
       <td class="mono small">${delayCell(f)}</td>
     </tr>`).join('');
   return `
     <div class="table-wrap">
       <table class="logbook">
         <thead><tr>
-          <th>Date</th><th>Flight</th><th>From</th><th>To</th><th>Type</th><th>Reg</th>
-          <th>Out</th><th>Off</th><th>On</th><th>In</th><th class="num">Block</th><th class="num">Air</th><th class="num">nm</th><th class="num">fpm</th><th>Delay</th>
+          <th>Date</th><th>Flight</th><th>Airline</th><th>From</th><th>To</th><th>Type</th><th>Reg</th>
+          <th>Out</th><th>Off</th><th>On</th><th>In</th><th class="num">Block</th><th class="num">Air</th><th class="num">nm</th><th class="num">fpm</th><th>Network</th><th>Delay</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
@@ -231,11 +258,11 @@ function logbookHtml(done) {
 }
 
 export function logbookCsv(list) {
-  const head = ['Date', 'Flight', 'Callsign', 'From', 'To', 'Aircraft', 'Registration', 'STD', 'STA', 'Out', 'Off', 'On', 'In', 'Block', 'Air', 'Distance nm', 'Landing rate fpm', 'Fuel used', 'Departure delay min', 'Delay codes', 'Status', 'Remarks'];
+  const head = ['Date', 'Flight', 'Airline', 'Network', 'Callsign', 'From', 'To', 'Aircraft', 'Registration', 'STD', 'STA', 'Out', 'Off', 'On', 'In', 'Block', 'Air', 'Distance nm', 'Landing rate fpm', 'Fuel used', 'Departure delay min', 'Delay codes', 'Status', 'Remarks'];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const iso = (v) => (v ? new Date(v).toISOString().replace('.000Z', 'Z') : '');
   const lines = list.map((f) => [
-    dayKey(f.schedOut), f.flightNumber, f.callsign, f.origin?.icao, f.destination?.icao, f.aircraftType, f.registration,
+    dayKey(f.schedOut), f.flightNumber, store.flightAirline(f)?.iata || f.airline || '', store.flightNetwork(f), f.callsign, f.origin?.icao, f.destination?.icao, f.aircraftType, f.registration,
     iso(f.schedOut), iso(f.schedIn), iso(f.actualOut), iso(f.actualOff), iso(f.actualOn), iso(f.actualIn),
     fmtDur(store.blockMinutes(f)), fmtDur(diffMin(f.actualOff, f.actualOn)), store.distanceNm(f) ? Math.round(store.distanceNm(f)) : '',
     f.landingRate ?? '', f.fuelUsed ?? '', departureDelay(f) ?? '',
@@ -299,6 +326,8 @@ export function render(el) {
       <div class="chart-grid">
         ${monthlyChart()}
         ${rankChart('Block time by aircraft', 'Completed flights in period', aircraftRows(s.done))}
+        ${rankChart('Block time by airline', 'Completed flights in period', airlineRows(s.done))}
+        ${rankChart('Flights by network', 'Completed flights in period', networkRows(s.done))}
         ${rankChart('Most visited airports', 'Departures + arrivals in period', airportRows(s.done))}
         ${rankChart('Delay minutes by code', 'IATA delay codes of completed flights', delayRows(s.done), 'No delays logged in this period.')}
       </div>

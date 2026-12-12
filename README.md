@@ -16,6 +16,11 @@ both use the same accounts and the same data, synced through the cloud (Firebase
 - **Actual times**: off-block, takeoff, landing, on-block with "Now" buttons and automatic day change; landing rate, fuel, remarks.
 - **Delay codes** (IATA AHM 730, e.g. `93/RA`): required when off-block is more than 5 minutes after STD.
   Several codes can share the delay; their minutes must add up to it. Shown in the logbook, CSV export and Summary.
+- **Fleet database** (*Fleet* tab): airlines by IATA code with their aircraft (registration, ICAO type, name, in service).
+  OCC and administrators maintain it (a list can be pasted, one aircraft per line); everyone signed in can view it.
+  A pilot can fly for several airlines: they tick them in *Settings → Pilot profile*. When planning a flight you choose the
+  airline (recognised from the flight number too, e.g. `LOT281` or `FR1234`) and then an aircraft of its fleet.
+- **Network**: every flight is flown on `VATSIM` or `OFFLINE` (default in the pilot profile); shown in the logbook, CSV and Summary.
 - **Route map** on OpenStreetMap or Protomaps, **Summary** with statistics and logbook, **SimBrief** OFP import.
 
 ## Setup

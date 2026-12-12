@@ -13,6 +13,8 @@ export const DEFAULT_SETTINGS = {
   pilotName: '',
   homeBase: '',
   airlineIcao: '',
+  airlines: [], // IATA codes of the airlines this pilot flies for (fleet database)
+  defaultNetwork: 'VATSIM',
   simbriefUsername: '',
   simbriefUserId: '',
   timeMode: 'utc',
@@ -43,6 +45,7 @@ const state = {
   duties: new Map(),
   data: null, // { settings, flights:[], duties:[] } of the open roster
   rosters: [], // staff: all rosters [{ id, username, displayName, pilotName }]
+  airlines: [], // fleet database: [{ iata, icao, name, callsign, fleet: [{ reg, type, name, active }] }]
   listeners: new Set(),
   unsubRoster: [],
   unsubUser: [],
@@ -107,6 +110,12 @@ export function startUserSession(uid, profile) {
     } else emit('change');
   }, (e) => console.warn('profile listener', e)));
 
+  state.unsubUser.push(cloud.watchCollection(['airlines'], (changes, snap) => {
+    state.airlines = snap.docs.map((d) => ({ ...d.data(), iata: d.id, fleet: d.data().fleet || [] }))
+      .sort((a, b) => a.iata.localeCompare(b.iata));
+    emit('airlines');
+  }, (e) => console.warn('airlines listener', e)));
+
   if (isStaff()) {
     state.unsubUser.push(cloud.watchCollection(['rosters'], (changes, snap) => {
       state.rosters = snap.docs.map((d) => {
@@ -125,6 +134,7 @@ export function endSession() {
   state.unsubUser = [];
   state.user = null;
   state.rosters = [];
+  state.airlines = [];
 }
 
 // ---------------------------------------------------------------- roster loading
@@ -453,4 +463,56 @@ export function distanceNm(f) {
 
 export function routeLabel(f) {
   return `${f.origin?.icao || '????'} → ${f.destination?.icao || '????'}`;
+}
+
+// ---------------------------------------------------------------- airlines & fleet database
+
+/** Networks a flight can be flown on. */
+export const NETWORKS = ['VATSIM', 'OFFLINE'];
+
+/** The network of a flight; flights logged before the field existed are read from their remarks. */
+export function flightNetwork(f) {
+  if (NETWORKS.includes(f?.network)) return f.network;
+  if (/vatsim/i.test(f?.logRemarks || '')) return 'VATSIM';
+  if (/offline/i.test(f?.logRemarks || '')) return 'OFFLINE';
+  return '';
+}
+
+/** All airlines of the fleet database, sorted by IATA code. */
+export function airlines() { return state.airlines; }
+export function airline(iata) { return state.airlines.find((a) => a.iata === iata) || null; }
+/** May the signed-in user change the fleet database? */
+export function canEditFleet() { return isStaff(); }
+
+/** The airline a flight number belongs to (ICAO prefix "LOT281" or IATA prefix "LO281"), or null. */
+export function matchAirline(flightNumber) {
+  const fn = String(flightNumber || '').toUpperCase().replace(/\s+/g, '');
+  const hit = (code) => code && fn.startsWith(code) && /^\d/.test(fn.slice(code.length));
+  return state.airlines.find((a) => hit(a.icao)) || state.airlines.find((a) => hit(a.iata)) || null;
+}
+
+/** The airline of a flight: chosen in the flight, else recognised from its flight number. */
+export function flightAirline(f) {
+  return (f?.airline && airline(f.airline)) || matchAirline(f?.flightNumber) || null;
+}
+
+/** Airlines of the open roster's pilot first, then the rest. */
+export function airlinesForRoster() {
+  const mine = new Set(settings().airlines || []);
+  return {
+    mine: state.airlines.filter((a) => mine.has(a.iata)),
+    other: state.airlines.filter((a) => !mine.has(a.iata)),
+  };
+}
+
+export async function saveAirline(a) {
+  await cloud.commit([{
+    type: 'set',
+    path: ['airlines', a.iata],
+    data: { iata: a.iata, icao: a.icao || '', name: a.name || '', callsign: a.callsign || '', fleet: a.fleet || [], updatedAt: cloud.serverTime(), updatedBy: state.user.uid },
+  }]);
+}
+
+export async function deleteAirline(iata) {
+  await cloud.commit([{ type: 'delete', path: ['airlines', iata] }]);
 }

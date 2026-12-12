@@ -8,6 +8,7 @@ import * as mapView from './map.js';
 import * as statsView from './stats.js';
 import * as settingsView from './settings.js';
 import * as adminView from './admin.js';
+import * as fleetView from './fleet.js';
 import { openFlightEditor } from './flightEditor.js';
 import { openSimbriefImport } from './simbrief.js';
 import { openDutyEditor } from './duties.js';
@@ -16,6 +17,7 @@ const views = {
   calendar: calendarView,
   map: mapView,
   stats: statsView,
+  fleet: fleetView,
   settings: settingsView,
   admin: adminView,
 };
@@ -323,6 +325,8 @@ store.subscribe((type, detail) => {
     if (currentView === 'empty' || currentView === 'admin') refreshCurrent();
     const id = store.rosterId();
     if (id && store.isStaff() && !store.rosters().some((r) => r.id === id)) selectRoster(null);
+  } else if (type === 'airlines') {
+    if (['fleet', 'settings'].includes(currentView)) refreshCurrent();
   } else if (type === 'change') {
     setTimeMode(store.settings().timeMode);
     refreshCurrent();

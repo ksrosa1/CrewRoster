@@ -2,7 +2,7 @@
 // display & map (personal), data import/export.
 import * as store from './store.js';
 import * as cloud from './cloud.js';
-import { esc, toast, confirmDialog, choiceDialog, openModal, $ } from './ui.js';
+import { esc, toast, confirmDialog, choiceDialog, openModal, $, $$ } from './ui.js';
 import { todayKey } from './time.js';
 import { fetchLatestOfp } from './simbrief.js';
 import { logbookCsv, downloadFile } from './stats.js';
@@ -49,8 +49,16 @@ export function render(el) {
         <div class="form-grid">
           <label class="field"><span>Pilot name</span><input name="pilotName" value="${esc(s.pilotName)}" placeholder="Capt. Jane Doe" ${ro}></label>
           <label class="field"><span>Home base (ICAO)</span><input name="homeBase" class="mono upper" maxlength="4" value="${esc(s.homeBase)}" placeholder="EPWA" ${ro}></label>
-          <label class="field"><span>Airline ICAO code</span><input name="airlineIcao" class="mono upper" maxlength="3" value="${esc(s.airlineIcao)}" placeholder="LOT" ${ro}></label>
+          <label class="field"><span>Default flight number prefix</span><input name="airlineIcao" class="mono upper" maxlength="3" value="${esc(s.airlineIcao)}" placeholder="LOT" ${ro}></label>
           <label class="field"><span>Default block time</span><input name="defaultBlock" class="mono" value="${Math.floor(s.defaultBlockMinutes / 60)}:${String(s.defaultBlockMinutes % 60).padStart(2, '0')}" placeholder="2:00" ${ro}></label>
+          <label class="field"><span>Default network</span>
+            <select name="defaultNetwork" ${ro}>${store.NETWORKS.map((n) => `<option ${s.defaultNetwork === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+          <div class="field span-2"><span>Airlines I fly for</span>
+            ${store.airlines().length ? `<div class="airline-checks">${store.airlines().map((a) => `
+              <label class="chip-check" title="${esc(a.name)}"><input type="checkbox" name="airlines" value="${esc(a.iata)}" ${(s.airlines || []).includes(a.iata) ? 'checked' : ''} ${ro}><span>${esc(a.iata)} · ${esc(a.name || a.icao || '')}</span></label>`).join('')}</div>
+              <p class="hint">These airlines are listed first when planning a flight.</p>`
+              : '<p class="muted small">The fleet database has no airlines yet – OCC or an administrator adds them in the <b>Fleet</b> tab.</p>'}
+          </div>
         </div>
       </form>
 
@@ -141,7 +149,9 @@ function bind(el) {
       if (!t.name) return;
       let v = t.value.trim();
       if (t.classList.contains('upper')) { v = v.toUpperCase(); t.value = v; }
-      if (t.name === 'defaultBlock') {
+      if (t.name === 'airlines') {
+        store.saveSetting('airlines', $$('input[name=airlines]:checked', form).map((c) => c.value));
+      } else if (t.name === 'defaultBlock') {
         const d = parseDur(v);
         if (!d) { toast('Enter block time as h:mm', 'error'); return; }
         store.saveSetting('defaultBlockMinutes', d);

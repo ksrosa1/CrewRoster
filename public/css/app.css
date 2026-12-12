@@ -508,7 +508,7 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .oooi-input input { font-size: 16px; padding: 6px 8px; }
 .day-off { color: var(--warning); font: 600 12px var(--mono); min-width: 18px; }
 .oooi-actions { display: flex; justify-content: space-between; margin-top: 4px; }
-.oooi-extra { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 10px; margin-top: 12px; }
+.oooi-extra { display: grid; grid-template-columns: 1fr 1fr 1fr 1.6fr; gap: 10px; margin-top: 12px; }
 .oooi-summary {
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 12px;
   padding: 10px 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px;
@@ -654,3 +654,24 @@ main { flex: 1; min-height: 0; overflow: auto; }
 }
 .admin-users .row-actions { white-space: nowrap; text-align: right; }
 .admin-users .row-actions .btn + .btn { margin-left: 6px; }
+
+/* fleet database */
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.spacer { flex: 1; }
+.center { text-align: center; }
+.airline-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.airline-card {
+  display: flex; gap: 14px; align-items: flex-start; text-align: left; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); color: var(--text); cursor: pointer; font: inherit;
+}
+.airline-card:hover { border-color: var(--accent); }
+.airline-card.mine { border-color: var(--border-strong); box-shadow: inset 3px 0 0 var(--accent); }
+.airline-code { font-size: 22px; font-weight: 700; min-width: 40px; color: var(--accent); }
+.airline-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.fleet-head { margin-top: 18px; }
+.paste-box { margin-bottom: 12px; }
+.paste-box textarea { width: 100%; }
+.fleet-table td { vertical-align: middle; }
+.fleet-table .inline-input { width: 100%; min-width: 70px; }
+.airline-checks { display: flex; flex-wrap: wrap; gap: 8px; }
+.fleet-pick-hint { grid-column: 1 / -1; margin: -6px 0 0; }
