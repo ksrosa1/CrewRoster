@@ -195,7 +195,7 @@ const lastRosterKey = () => `crew-last-roster-${store.user()?.uid}`;
 
 function pickInitialRoster() {
   const u = store.user();
-  if (u.role === 'pilot') return store.openRoster(u.uid);
+  if (u.role === 'pilot') return store.openRoster(store.ownRosterId());
   const last = localStorage.getItem(lastRosterKey());
   return store.openRoster(last || null);
 }

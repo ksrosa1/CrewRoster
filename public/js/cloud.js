@@ -68,8 +68,21 @@ export function errorText(e) {
 
 export function onAuth(cb) { return fb.onAuthStateChanged(auth, cb); }
 
+/**
+ * The login e-mail of a username. Usually `<username>@crewroster.local`; after an administrator set a new password
+ * the account uses a newer login, recorded in logins/{USERNAME} (readable without signing in).
+ */
+async function loginEmail(username) {
+  try {
+    const snap = await fb.getDoc(fb.doc(db, 'logins', String(username).trim().toUpperCase()));
+    const email = snap.exists() ? snap.data().email : '';
+    if (email) return email;
+  } catch { /* offline or rules not published yet: fall back to the standard login */ }
+  return emailFor(username);
+}
+
 export async function signIn(username, password) {
-  await fb.signInWithEmailAndPassword(auth, emailFor(username), password);
+  await fb.signInWithEmailAndPassword(auth, await loginEmail(username), password);
 }
 
 /** Signs out and removes this device's local copy of the data (others may use this computer). */
@@ -106,15 +119,15 @@ export async function getSetupState() {
  * A login left over from a deleted or half-created account (no profile in Firestore) is reused when the
  * given password matches it – the app cannot delete logins, only the Firebase console can.
  */
-async function createAuthUser(username, password) {
+async function createAuthUser(username, password, email = emailFor(username)) {
   const sec = fb.initializeApp(config, 'account-' + Date.now());
   const secAuth = fb.initializeAuth(sec, { persistence: fb.inMemoryPersistence });
   if (emulator) fb.connectAuthEmulator(secAuth, 'http://127.0.0.1:9099', { disableWarnings: true });
   try {
     try {
-      return (await fb.createUserWithEmailAndPassword(secAuth, emailFor(username), password)).user.uid;
+      return (await fb.createUserWithEmailAndPassword(secAuth, email, password)).user.uid;
     } catch (e) {
-      if (e.code !== 'auth/email-already-in-use') throw e;
+      if (e.code !== 'auth/email-already-in-use' || email !== emailFor(username)) throw e;
     }
     let uid;
     try {
@@ -178,27 +191,57 @@ export async function createAccount({ username, displayName, role, password }) {
   const b = fb.writeBatch(db);
   b.set(fb.doc(db, 'users', uid), userDoc({ username, displayName, role }));
   if (role === 'pilot') b.set(fb.doc(db, 'rosters', uid), rosterDoc(uid, { username, displayName }));
+  b.delete(fb.doc(db, 'logins', username.toUpperCase())); // the new account signs in with the standard login
   await b.commit();
   return uid;
 }
 
+/** The roster of an account: its own uid, or the roster it kept after an administrator set a new password. */
+export const rosterIdOf = (u) => (u ? u.rosterId || u.uid : null);
+
 /** Admin: makes sure a pilot has a roster document. */
-export async function ensureRoster(uid, profile) {
-  const ref = fb.doc(db, 'rosters', uid);
+export async function ensureRoster(u) {
+  const ref = fb.doc(db, 'rosters', rosterIdOf(u));
   const snap = await fb.getDoc(ref).catch(() => null);
   if (snap && snap.exists()) return;
-  await fb.setDoc(ref, rosterDoc(uid, profile));
+  await fb.setDoc(ref, rosterDoc(u.uid, u));
+}
+
+/**
+ * Admin: gives another account a new password.
+ * Without a server, Firebase does not let one user change another user's password, so the account moves to a new
+ * login with that password: profile and roster are linked to it, logins/{USERNAME} points sign-in at it, and the
+ * old login loses all access (no profile). Signed-in sessions of that user end.
+ */
+export async function setUserPassword(u, password) {
+  if (u.uid === currentUid()) throw new Error('Change your own password in Settings → Account.');
+  const username = u.username.toUpperCase();
+  const [local, domain] = emailFor(username).split('@');
+  const email = `${local}+${Date.now().toString(36)}@${domain}`;
+  const newUid = await createAuthUser(username, password, email);
+  const rid = rosterIdOf(u);
+  const rosterSnap = await fb.getDoc(fb.doc(db, 'rosters', rid)).catch(() => null);
+  const { uid: _old, ...profile } = u;
+  const b = fb.writeBatch(db);
+  b.set(fb.doc(db, 'users', newUid), { ...profile, rosterId: rid, passwordSetAt: fb.serverTimestamp(), passwordSetBy: currentUid() });
+  b.delete(fb.doc(db, 'users', u.uid));
+  b.set(fb.doc(db, 'logins', username), { email, uid: newUid, updatedAt: fb.serverTimestamp() });
+  if (rosterSnap && rosterSnap.exists()) b.update(fb.doc(db, 'rosters', rid), { ownerUid: newUid });
+  await b.commit();
+  return newUid;
 }
 
 /** Admin: removes a user's profile and roster data. The login itself can only be deleted in the Firebase console. */
-export async function deleteUserData(uid) {
+export async function deleteUserData(u) {
+  const rid = rosterIdOf(u);
   const ops = [];
   for (const sub of ['flights', 'duties']) {
-    const snap = await fb.getDocs(fb.collection(db, 'rosters', uid, sub));
-    snap.forEach((d) => ops.push({ type: 'delete', path: ['rosters', uid, sub, d.id] }));
+    const snap = await fb.getDocs(fb.collection(db, 'rosters', rid, sub));
+    snap.forEach((d) => ops.push({ type: 'delete', path: ['rosters', rid, sub, d.id] }));
   }
-  ops.push({ type: 'delete', path: ['rosters', uid] });
-  ops.push({ type: 'delete', path: ['users', uid] });
+  ops.push({ type: 'delete', path: ['rosters', rid] });
+  ops.push({ type: 'delete', path: ['users', u.uid] });
+  ops.push({ type: 'delete', path: ['logins', u.username.toUpperCase()] });
   await commit(ops);
 }
 

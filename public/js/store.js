@@ -75,8 +75,10 @@ export function isUnlocked() { return !!state.data; }
 export function data() { return state.data; }
 /** The pilot owning the open roster, or an admin, may change roster settings. */
 export function canEditRosterSettings() {
-  return !!state.rosterId && (isAdmin() || state.rosterId === state.user?.uid);
+  return !!state.rosterId && (isAdmin() || state.rosterId === ownRosterId());
 }
+/** The signed-in user's own roster id. */
+export function ownRosterId() { return cloud.rosterIdOf(state.user); }
 
 export function settings() {
   if (state.data) return state.data.settings;

@@ -3,7 +3,7 @@ rules_version = '2';
 // CrewRoster – Cloud Firestore security rules
 //
 // Roles (users/{uid}.role):
-//   pilot – reads and edits only their own roster (rosters/{uid})
+//   pilot – reads and edits only their own roster (rosters/{uid}, or users/{uid}.rosterId after an admin set a new password)
 //   occ   – reads and edits flights and duties of every roster
 //   admin – full access: all rosters, roster settings, user accounts
 //
@@ -21,7 +21,7 @@ service cloud.firestore {
     function active() { return signedIn() && exists(userPath(request.auth.uid)) && me().active == true; }
     function isAdmin() { return active() && me().role == 'admin'; }
     function isStaff() { return active() && me().role in ['admin', 'occ']; }
-    function ownsRoster(rid) { return active() && rid == request.auth.uid; }
+    function ownsRoster(rid) { return active() && (rid == request.auth.uid || me().get('rosterId', '') == rid); }
     function validRole(r) { return r in ['pilot', 'occ', 'admin']; }
 
     // Global app state. Readable before sign-in so the app knows whether first-run setup is needed.
@@ -52,12 +52,24 @@ service cloud.firestore {
       allow delete: if isAdmin() && uid != request.auth.uid;
     }
 
+    // Sign-in pointer: when an admin sets a new password the account moves to a new login, and
+    // logins/{USERNAME}.email tells the sign-in screen which one. Single documents are readable before sign-in
+    // (they only reveal that a username exists); listing them is not allowed.
+    match /logins/{name} {
+      allow get: if true;
+      allow list: if false;
+      allow create, update: if isAdmin()
+        && request.resource.data.keys().hasOnly(['email', 'uid', 'updatedAt'])
+        && request.resource.data.email is string;
+      allow delete: if isAdmin();
+    }
+
     match /rosters/{rid} {
       allow read: if ownsRoster(rid) || isStaff();
       allow create, delete: if isAdmin();
-      // the pilot edits their own roster settings, admins edit any; ownership never changes
-      allow update: if (isAdmin() || ownsRoster(rid))
-        && request.resource.data.ownerUid == resource.data.ownerUid;
+      // the pilot edits their own roster settings, admins edit any; only admins move a roster to another login
+      allow update: if isAdmin()
+        || (ownsRoster(rid) && request.resource.data.ownerUid == resource.data.ownerUid);
 
       function validItem() {
         return request.resource.data.keys().hasOnly(['json', 'sortKey', 'updatedAt', 'updatedBy'])

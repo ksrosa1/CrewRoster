@@ -17,7 +17,7 @@ export function render(el) {
   const canEdit = store.canEditRosterSettings();
   const ro = canEdit ? '' : 'disabled';
   const info = store.rosterInfo();
-  const viewingOther = hasRoster && store.rosterId() !== u.uid;
+  const viewingOther = hasRoster && store.rosterId() !== store.ownRosterId();
 
   el.innerHTML = `
     <div class="settings-page">
@@ -314,7 +314,7 @@ async function importLegacy() {
 /** After sign-in on the desktop: offers to move an existing 1.x roster into the pilot's empty cloud roster. */
 export async function offerLegacyImport() {
   const u = store.user();
-  if (!u || store.rosterId() !== u.uid) return;
+  if (!u || store.rosterId() !== store.ownRosterId()) return;
   if (store.flights().length || store.duties().length) return;
   const key = `crew-legacy-offered-${u.uid}`;
   if (localStorage.getItem(key)) return;

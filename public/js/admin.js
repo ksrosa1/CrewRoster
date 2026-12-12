@@ -1,7 +1,7 @@
 // Admin view: user accounts (create, role, enable/disable, delete) and access to every roster.
 import * as store from './store.js';
 import * as cloud from './cloud.js';
-import { esc, toast, confirmDialog, $, $$ } from './ui.js';
+import { esc, toast, confirmDialog, openModal, $, $$ } from './ui.js';
 
 let users = [];
 let unsub = null;
@@ -43,8 +43,8 @@ function usersTableHtml() {
             <td><input class="inline-input" data-name="${esc(u.uid)}" value="${esc(u.displayName || '')}" aria-label="Name of ${esc(u.username)}"></td>
             <td>${rolesSelect(u, self)}</td>
             <td>${self ? '<span class="status-pill on">Active</span>' : `<button class="status-pill ${u.active ? 'on' : 'off'}" data-toggle="${esc(u.uid)}" title="${u.active ? 'Disable this account' : 'Enable this account'}">${u.active ? 'Active' : 'Disabled'}</button>`}</td>
-            <td>${rosterIds.has(u.uid) ? `<button class="btn btn-ghost btn-sm" data-open="${esc(u.uid)}">Open roster</button>` : (u.role === 'pilot' ? `<button class="btn btn-ghost btn-sm" data-mkroster="${esc(u.uid)}">Create roster</button>` : '<span class="muted small">—</span>')}</td>
-            <td>${self ? '' : `<button class="btn btn-ghost btn-sm danger-text" data-delete="${esc(u.uid)}">Delete…</button>`}</td>
+            <td>${rosterIds.has(cloud.rosterIdOf(u)) ? `<button class="btn btn-ghost btn-sm" data-open="${esc(cloud.rosterIdOf(u))}">Open roster</button>` : (u.role === 'pilot' ? `<button class="btn btn-ghost btn-sm" data-mkroster="${esc(u.uid)}">Create roster</button>` : '<span class="muted small">—</span>')}</td>
+            <td class="row-actions">${self ? '<span class="muted small">Password: Settings</span>' : `<button class="btn btn-ghost btn-sm" data-password="${esc(u.uid)}">Password…</button><button class="btn btn-ghost btn-sm danger-text" data-delete="${esc(u.uid)}">Delete…</button>`}</td>
           </tr>`;
         }).join('')}</tbody>
       </table>
@@ -90,8 +90,9 @@ export function render(el) {
         <div class="card settings-card">
           <h3>Good to know</h3>
           <ul class="muted small admin-notes">
-            <li>A forgotten password cannot be read or reset from CrewRoster. In the Firebase console (Authentication → Users)
-              you can delete that login, then delete the account here and create it again.</li>
+            <li><b>Password…</b> sets a new password for an account (for example when it was forgotten). Passwords are never shown,
+              so give the user the new one yourself. The user is signed out everywhere and signs in with the new password;
+              their roster and settings stay as they are.</li>
             <li>Deleting an account removes its profile and roster data. The login itself stays in Firebase Authentication until you delete it there,
               so to reuse the username either enter the password it had or delete the login there first.
               Disabling an account is reversible and keeps all data.</li>
@@ -140,7 +141,7 @@ function bind(el) {
       if (!(await confirmDialog(`Change ${u.username} to ${store.ROLES[role]}?`, { okText: 'Change role' }))) { roleSel.value = u.role; return; }
       try {
         await cloud.commit([{ type: 'update', path: ['users', u.uid], data: { role } }]);
-        if (role === 'pilot') await cloud.ensureRoster(u.uid, u);
+        if (role === 'pilot') await cloud.ensureRoster(u);
         toast(`${u.username} is now ${store.ROLES[role]}.`, 'success');
       } catch (ex) {
         roleSel.value = u.role;
@@ -182,7 +183,13 @@ function bind(el) {
     const mk = t.closest('[data-mkroster]');
     if (mk) {
       const u = users.find((x) => x.uid === mk.dataset.mkroster);
-      cloud.ensureRoster(u.uid, u).then(() => toast(`Roster created for ${u.username}.`, 'success')).catch((ex) => toast(cloud.errorText(ex), 'error'));
+      cloud.ensureRoster(u).then(() => toast(`Roster created for ${u.username}.`, 'success')).catch((ex) => toast(cloud.errorText(ex), 'error'));
+      return;
+    }
+    const pw = t.closest('[data-password]');
+    if (pw) {
+      const u = users.find((x) => x.uid === pw.dataset.password);
+      if (u) setPasswordDialog(u);
       return;
     }
     const del = t.closest('[data-delete]');
@@ -190,12 +197,51 @@ function bind(el) {
       const u = users.find((x) => x.uid === del.dataset.delete);
       if (!(await confirmDialog(`Delete ${u.username} and all of their roster data (flights, duties, settings)? This cannot be undone. Export a backup first if you may need it.`, { okText: 'Delete account', danger: true }))) return;
       try {
-        if (store.rosterId() === u.uid) await store.openRoster(null);
-        await cloud.deleteUserData(u.uid);
+        if (store.rosterId() === cloud.rosterIdOf(u)) await store.openRoster(null);
+        await cloud.deleteUserData(u);
         toast(`${u.username} deleted.`, 'info');
       } catch (ex) {
         toast(cloud.errorText(ex), 'error');
       }
+    }
+  });
+}
+
+/** Admin: dialog to give another account a new password. */
+function setPasswordDialog(u) {
+  const m = openModal({
+    title: `New password for ${u.username}`,
+    size: 'sm',
+    body: `<form id="set-pw-form" class="form-stack" autocomplete="off">
+        <p class="muted">${esc(u.displayName || u.username)} will be signed out on all devices and has to sign in with this password.
+          Roster and settings are kept.</p>
+        <label class="field"><span>New password</span><input type="password" name="pw" minlength="6" required autocomplete="new-password"></label>
+        <label class="field"><span>Confirm password</span><input type="password" name="pw2" minlength="6" required autocomplete="new-password"></label>
+        <p class="form-error" hidden></p></form>`,
+    footer: '<button class="btn btn-ghost" data-act="cancel">Cancel</button><button class="btn btn-primary" data-act="ok">Set password</button>',
+  });
+  const f = $('#set-pw-form', m.el);
+  const err = $('.form-error', f);
+  const ok = $('[data-act=ok]', m.el);
+  $('[data-act=cancel]', m.el).onclick = () => m.close();
+  ok.onclick = () => f.requestSubmit();
+  f.pw.focus();
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+    err.hidden = true;
+    if (f.pw.value.length < 6) return fail('The password needs at least 6 characters.');
+    if (f.pw.value !== f.pw2.value) return fail('Passwords do not match.');
+    ok.disabled = true;
+    ok.textContent = 'Saving…';
+    try {
+      await cloud.setUserPassword(u, f.pw.value);
+      toast(`New password set for ${u.username}.`, 'success');
+      m.close();
+    } catch (ex) {
+      fail(cloud.errorText(ex));
+      ok.disabled = false;
+      ok.textContent = 'Set password';
     }
   });
 }

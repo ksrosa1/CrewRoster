@@ -652,3 +652,5 @@ main { flex: 1; min-height: 0; overflow: auto; }
   .chip-flt, .chip-time { display: none; }
   .chart-grid, .cal-side { grid-template-columns: 1fr; }
 }
+.admin-users .row-actions { white-space: nowrap; text-align: right; }
+.admin-users .row-actions .btn + .btn { margin-left: 6px; }
