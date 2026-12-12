@@ -1,0 +1,13 @@
+node_modules/
+dist/
+site/
+data/
+build/*.ico
+public/vendor/firebase.js
+public/vendor/firebase.js.LEGAL.txt
+public/data/airports.json
+*.log
+.firebase/
+firebase-debug.log
+firestore-debug.log
+.claude/

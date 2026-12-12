@@ -1,0 +1,69 @@
+{
+  "name": "crew-roster-app",
+  "productName": "CrewRoster",
+  "version": "2.0.0",
+  "description": "Virtual pilot roster: calendar, route map, logbook statistics, SimBrief integration and cloud sync.",
+  "author": "CrewRoster",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "build": "node scripts/build.js",
+    "build:site": "node scripts/build.js --site",
+    "prestart": "node scripts/build.js",
+    "start": "electron .",
+    "server": "node server.js",
+    "emulators": "firebase emulators:start --only auth,firestore --project demo-crewroster",
+    "icon": "electron scripts/make-icon.js",
+    "predist": "node scripts/build.js",
+    "dist": "electron-builder --win nsis portable"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "leaflet": "^1.9.4",
+    "protomaps-leaflet": "^5.1.0"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "firebase": "^11.10.0",
+    "firebase-tools": "^15.39.0"
+  },
+  "build": {
+    "appId": "com.crewroster.app",
+    "productName": "CrewRoster",
+    "copyright": "CrewRoster",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "electron/**",
+      "public/**",
+      "server.js",
+      "package.json",
+      "build/icon.png"
+    ],
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "CrewRoster",
+      "artifactName": "CrewRoster-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "CrewRoster-Portable-${version}.${ext}"
+    }
+  }
+}

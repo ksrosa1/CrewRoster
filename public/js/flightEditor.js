@@ -1,0 +1,695 @@
+// Flight editor (create / edit) and flight details with actual times (OOOI) logging.
+import * as store from './store.js';
+import { esc, openModal, toast, confirmDialog, choiceDialog, statusBadge, debounce, $, $$ } from './ui.js';
+import { allDayDutyOn } from './duties.js';
+import {
+  DELAY_CODE_THRESHOLD, normalizeDelayCode, delayLabel, delayDescription, departureDelay, delayCodeRequired,
+  delayCodeProblem, delayDatalistHtml,
+} from './delays.js';
+import {
+  tzLabel, fromInputs, toInputDate, toInputTime, fmtTime, fmtDate, fmtDur, diffMin, resolveClockTime,
+  dayOffset, todayKey, addDaysKey, dowOfKey, DAYS, relativeFromNow, dayKey,
+} from './time.js';
+import { hasCoords, gcDistanceNm } from './geo.js';
+import { dispatchUrl, fetchLatestOfp, applyOfp, ofpSummaryHtml } from './simbrief.js';
+
+// ---------------------------------------------------------------- airport input widget
+
+function airportFieldHtml(name, label, ap) {
+  return `
+    <div class="field airport-field" data-airport="${name}">
+      <span>${esc(label)}</span>
+      <input name="${name}" class="mono upper" maxlength="40" placeholder="ICAO, IATA or city" autocomplete="off" spellcheck="false" value="${esc(ap?.icao || '')}" required>
+      <div class="ac-list" hidden></div>
+      <small class="airport-name">${ap ? esc(airportText(ap)) : '&nbsp;'}</small>
+    </div>`;
+}
+
+function airportText(ap) {
+  if (!ap) return '';
+  const place = [ap.city, ap.country].filter(Boolean).join(', ');
+  return ap.name ? `${ap.name}${place ? ' · ' + place : ''}` : (hasCoords(ap) ? '' : 'Unknown airport – no map position');
+}
+
+function cleanAirport(a) {
+  return a ? { icao: a.icao, iata: a.iata || '', name: a.name || '', city: a.city || '', country: a.country || '', lat: a.lat, lon: a.lon } : null;
+}
+
+/** Wires autocomplete + lookup. Returns getter for the resolved airport object. */
+function bindAirportField(root, name, initial, onChange) {
+  const wrap = root.querySelector(`[data-airport="${name}"]`);
+  const input = wrap.querySelector('input');
+  const list = wrap.querySelector('.ac-list');
+  const nameEl = wrap.querySelector('.airport-name');
+  let current = initial ? { ...initial } : null;
+  let items = [];
+  let active = -1;
+
+  const set = (ap) => {
+    current = ap;
+    nameEl.textContent = ap ? airportText(ap) || ' ' : ' ';
+    nameEl.classList.toggle('warn', !!ap && !hasCoords(ap));
+    onChange && onChange();
+  };
+
+  const showList = () => {
+    if (!items.length) { list.hidden = true; return; }
+    list.innerHTML = items.map((a, i) => `
+      <button type="button" class="ac-item ${i === active ? 'active' : ''}" data-i="${i}">
+        <span class="ac-top"><b class="mono">${esc(a.icao)}</b>${a.iata ? `<span class="mono muted">${esc(a.iata)}</span>` : ''}<span class="ac-name">${esc(a.name)}</span></span>
+        <small class="muted">${esc([a.city, a.country].filter(Boolean).join(', '))}</small>
+      </button>`).join('');
+    list.hidden = false;
+  };
+
+  const doSearch = debounce(async () => {
+    const q = input.value.trim();
+    if (q.length < 2) { items = []; showList(); return; }
+    items = await store.searchAirports(q);
+    active = -1;
+    if (document.activeElement === input) showList();
+  }, 180);
+
+  const resolve = async () => {
+    const code = input.value.trim().toUpperCase();
+    input.value = code;
+    if (!code) { set(null); return; }
+    if (current && current.icao === code) return;
+    if (!/^[A-Z0-9]{3,4}$/.test(code)) {
+      // free text (e.g. a city name): take the best search match
+      const res = items.length ? items : await store.searchAirports(code);
+      if (res.length) { input.value = res[0].icao; set(cleanAirport(res[0])); } else set(null);
+      return;
+    }
+    const found = (await store.lookupAirports([code]))[code];
+    if (found) { input.value = found.icao; set(cleanAirport(found)); } else set({ icao: code });
+  };
+
+  input.addEventListener('input', () => { input.value = input.value.toUpperCase(); doSearch(); });
+  input.addEventListener('keydown', (e) => {
+    if (list.hidden) return;
+    if (e.key === 'ArrowDown') { active = Math.min(items.length - 1, active + 1); showList(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { active = Math.max(0, active - 1); showList(); e.preventDefault(); }
+    else if (e.key === 'Enter' && active >= 0) {
+      e.preventDefault();
+      pick(items[active]);
+    } else if (e.key === 'Escape') { list.hidden = true; e.stopPropagation(); }
+  });
+  const pick = (a) => {
+    input.value = a.icao;
+    list.hidden = true;
+    set(cleanAirport(a));
+  };
+  list.addEventListener('mousedown', (e) => {
+    const b = e.target.closest('.ac-item');
+    if (b) { e.preventDefault(); pick(items[+b.dataset.i]); }
+  });
+  input.addEventListener('blur', () => { setTimeout(() => { list.hidden = true; }, 120); resolve(); });
+
+  return {
+    get: async () => { await resolve(); return current; },
+    peek: () => current,
+  };
+}
+
+// ---------------------------------------------------------------- editor
+
+function parseDur(s) {
+  if (!s) return null;
+  s = s.trim();
+  let m = s.match(/^(\d{1,2})[:h.](\d{1,2})$/);
+  if (m) return +m[1] * 60 + +m[2];
+  m = s.match(/^(\d{1,4})$/);
+  if (m) return s.length >= 3 ? Math.floor(+s / 100) * 60 + (+s % 100) : +s * 60;
+  return null;
+}
+
+function nextFlightNumber(fn) {
+  const m = String(fn || '').match(/^(.*?)(\d+)([A-Z]?)$/i);
+  if (!m) return fn;
+  const n = String(+m[2] + 1).padStart(m[2].length, '0');
+  return m[1] + n;
+}
+
+/**
+ * Opens the create/edit flight form.
+ * @param {object} [flight] existing flight to edit
+ * @param {{date?:string, template?:object}} [opts]
+ */
+export function openFlightEditor(flight, opts = {}) {
+  const s = store.settings();
+  const isNew = !flight;
+  const base = flight || opts.template || {};
+  const defDate = opts.date || todayKey();
+  const blockMin = base.schedOut && base.schedIn ? diffMin(base.schedOut, base.schedIn) : (s.defaultBlockMinutes || 120);
+  const homeAp = s.homeBase ? { icao: s.homeBase } : null;
+
+  const body = `
+    <form id="flight-form" class="form-grid" autocomplete="off">
+      <label class="field"><span>Flight number</span>
+        <input name="flightNumber" class="mono upper" placeholder="${esc((s.airlineIcao || 'LOT') + '123')}" value="${esc(base.flightNumber || (isNew && s.airlineIcao ? s.airlineIcao : ''))}" required></label>
+      <label class="field"><span>ATC callsign <em>optional</em></span>
+        <input name="callsign" class="mono upper" placeholder="e.g. LOT5AB" value="${esc(base.callsign || '')}"></label>
+      ${airportFieldHtml('origin', 'From', base.origin || (isNew ? homeAp : null))}
+      ${airportFieldHtml('destination', 'To', base.destination)}
+      <label class="field"><span>Departure date (${tzLabel()})</span>
+        <input type="date" name="date" value="${esc(base.schedOut ? toInputDate(base.schedOut) : defDate)}" required></label>
+      <div class="field-row">
+        <label class="field"><span>STD (${tzLabel()})</span>
+          <input type="time" name="std" value="${esc(base.schedOut ? toInputTime(base.schedOut) : '')}" required></label>
+        <label class="field"><span>STA (${tzLabel()})</span>
+          <input type="time" name="sta" value="${esc(base.schedIn ? toInputTime(base.schedIn) : '')}"></label>
+        <label class="field"><span>Block</span>
+          <input name="block" class="mono" placeholder="h:mm" value="${esc(fmtDur(blockMin))}"></label>
+      </div>
+      <label class="field"><span>Aircraft type (ICAO)</span>
+        <input name="aircraftType" class="mono upper" placeholder="A20N, B738…" maxlength="4" value="${esc(base.aircraftType || '')}"></label>
+      <label class="field"><span>Registration <em>optional</em></span>
+        <input name="registration" class="mono upper" placeholder="SP-LWA" value="${esc(base.registration || '')}"></label>
+      <label class="field span-2"><span>Route <em>optional</em></span>
+        <input name="route" class="mono upper" placeholder="SID DCT WPT UL123 WPT STAR" value="${esc(base.route || '')}"></label>
+      <label class="field span-2"><span>Notes</span>
+        <textarea name="notes" rows="2" placeholder="Gate, weather, event, network…">${esc(base.notes || '')}</textarea></label>
+      ${isNew ? `
+      <details class="span-2 repeat-box">
+        <summary>Repeat this flight</summary>
+        <div class="repeat-grid">
+          <div class="weekday-picks">${[1, 2, 3, 4, 5, 6, 0].map((d) => `
+            <label class="chip-check"><input type="checkbox" name="rep" value="${d}"><span>${DAYS[d]}</span></label>`).join('')}
+          </div>
+          <label class="field"><span>Until</span><input type="date" name="repeatUntil"></label>
+        </div>
+        <p class="hint">Creates a copy on every selected weekday up to the end date (max. 120 flights).</p>
+      </details>` : ''}
+      <p class="form-error span-2" id="flight-error" hidden></p>
+    </form>`;
+
+  const m = openModal({
+    title: isNew ? 'New flight' : `Edit ${flight.flightNumber || 'flight'}`,
+    size: 'lg',
+    body,
+    footer: `<span class="footer-info" id="flight-calc"></span>
+      <button class="btn btn-ghost" data-act="cancel">Cancel</button>
+      <button class="btn btn-primary" data-act="save">${isNew ? 'Add to roster' : 'Save changes'}</button>`,
+  });
+  const form = $('#flight-form', m.el);
+  const calc = $('#flight-calc', m.el);
+
+  const updateCalc = () => {
+    const o = origin.peek(), d = dest.peek();
+    const dist = gcDistanceNm(o, d);
+    calc.textContent = dist ? `Great-circle distance ${Math.round(dist)} nm` : '';
+  };
+  const origin = bindAirportField(form, 'origin', base.origin || (isNew ? homeAp : null), updateCalc);
+  const dest = bindAirportField(form, 'destination', base.destination, updateCalc);
+  if (isNew && homeAp && !base.origin) store.lookupAirports([homeAp.icao]).then((r) => {
+    const a = r[homeAp.icao];
+    if (a && form.origin.value === a.icao) origin.get();
+  });
+  updateCalc();
+
+  // STA <-> block time synchronisation
+  const minutesOf = (t) => { const [h, mi] = t.split(':').map(Number); return h * 60 + mi; };
+  const syncFromBlock = () => {
+    const b = parseDur(form.block.value);
+    if (b == null || !form.std.value) return;
+    const sta = (minutesOf(form.std.value) + b) % 1440;
+    form.sta.value = `${String(Math.floor(sta / 60)).padStart(2, '0')}:${String(sta % 60).padStart(2, '0')}`;
+  };
+  const syncFromSta = () => {
+    if (!form.std.value || !form.sta.value) return;
+    let b = minutesOf(form.sta.value) - minutesOf(form.std.value);
+    if (b <= 0) b += 1440;
+    form.block.value = fmtDur(b);
+  };
+  form.std.addEventListener('change', syncFromBlock);
+  form.block.addEventListener('change', () => { form.block.value = fmtDur(parseDur(form.block.value)); syncFromBlock(); });
+  form.sta.addEventListener('change', syncFromSta);
+  if (!form.sta.value) syncFromBlock();
+
+  $('[data-act=cancel]', m.el).onclick = () => m.close();
+  $('[data-act=save]', m.el).onclick = () => form.requestSubmit();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#flight-error', m.el);
+    const fail = (msg) => { err.textContent = msg; err.hidden = false; };
+    err.hidden = true;
+
+    const o = await origin.get();
+    const d = await dest.get();
+    if (!o || !d) return fail('Enter both departure and arrival airports.');
+    const schedOut = fromInputs(form.date.value, form.std.value);
+    if (!schedOut) return fail('Enter a valid departure date and time.');
+    let block = parseDur(form.block.value);
+    if (form.sta.value) {
+      block = minutesOf(form.sta.value) - minutesOf(form.std.value);
+      if (block <= 0) block += 1440;
+    }
+    if (!block) return fail('Enter the scheduled arrival time or block time.');
+    const schedIn = new Date(new Date(schedOut).getTime() + block * 60000).toISOString();
+
+    const rec = {
+      ...(flight || {}),
+      id: flight?.id || store.newId(),
+      flightNumber: form.flightNumber.value.trim().toUpperCase(),
+      callsign: form.callsign.value.trim().toUpperCase(),
+      origin: o,
+      destination: d,
+      schedOut,
+      schedIn,
+      aircraftType: form.aircraftType.value.trim().toUpperCase(),
+      registration: form.registration.value.trim().toUpperCase(),
+      route: form.route.value.trim().toUpperCase(),
+      notes: form.notes.value.trim(),
+    };
+    // distance from SimBrief is kept only if the airports did not change
+    if (flight && (flight.origin?.icao !== o.icao || flight.destination?.icao !== d.icao)) {
+      delete rec.distanceNm;
+      delete rec.simbrief;
+    }
+
+    if (isNew) {
+      const list = [rec];
+      const days = $$('input[name=rep]:checked', form).map((c) => +c.value);
+      const until = form.repeatUntil?.value;
+      if (days.length && until) {
+        let k = addDaysKey(form.date.value, 1);
+        const outTime = form.std.value;
+        while (k <= until && list.length < 120) {
+          if (days.includes(dowOfKey(k))) {
+            const so = fromInputs(k, outTime);
+            list.push({ ...rec, id: store.newId(), schedOut: so, schedIn: new Date(new Date(so).getTime() + block * 60000).toISOString() });
+          }
+          k = addDaysKey(k, 1);
+        }
+      }
+      const kept = await checkDutyConflicts(list);
+      if (!kept) return;
+      if (!kept.length) { m.close(); return; }
+      store.saveFlights(kept);
+      toast(kept.length > 1 ? `${kept.length} flights added to your roster.` : `${rec.flightNumber} added to your roster.`, 'success');
+    } else {
+      if (!(await checkDutyConflicts([rec]))?.length) return;
+      store.saveFlight(rec);
+      toast('Flight updated.', 'success');
+    }
+    m.close();
+  });
+}
+
+/**
+ * Warns when flights fall on OFF / HP / SICK days.
+ * Resolves with the flights to save, [] to save nothing, or null when the user cancelled.
+ */
+async function checkDutyConflicts(list) {
+  const hits = list.map((f) => [f, allDayDutyOn(dayKey(f.schedOut))]).filter(([, d]) => d);
+  if (!hits.length) return list;
+  const desc = hits.slice(0, 4).map(([f, d]) => `${fmtDate(f.schedOut, { year: false })} (${d.code})`).join(', ') + (hits.length > 4 ? ` and ${hits.length - 4} more` : '');
+  const choices = [{ label: 'Add anyway', value: 'all', primary: list.length === hits.length }];
+  if (list.length > hits.length) choices.unshift({ label: `Skip ${hits.length === 1 ? 'that day' : 'those days'}`, value: 'skip', primary: true });
+  const choice = await choiceDialog(
+    `${hits.length === 1 && list.length === 1 ? 'This flight is' : `${hits.length} of these flights are`} on a day you are not available: ${desc}.`,
+    choices,
+    { title: 'Roster conflict' },
+  );
+  if (!choice) return null;
+  return choice === 'skip' ? list.filter((f) => !hits.some(([h]) => h === f)) : list;
+}
+
+// ---------------------------------------------------------------- details & actual times
+
+const OOOI = [
+  { key: 'actualOut', label: 'Off-block', short: 'OUT' },
+  { key: 'actualOff', label: 'Takeoff', short: 'OFF' },
+  { key: 'actualOn', label: 'Landing', short: 'ON' },
+  { key: 'actualIn', label: 'On-block', short: 'IN' },
+];
+
+function delayText(min) {
+  if (min == null) return '';
+  const r = Math.round(min);
+  if (Math.abs(r) <= 0) return '<span class="delta ok">on time</span>';
+  return r > 0 ? `<span class="delta ${r > 15 ? 'late' : 'ok'}">+${fmtDur(r)} late</span>` : `<span class="delta ok">${fmtDur(-r)} early</span>`;
+}
+
+function detailsHtml(f) {
+  const st = store.flightStatus(f);
+  const dist = store.distanceNm(f);
+  const sb = f.simbrief;
+  const timeCell = (t) => {
+    const v = f[t.key];
+    return `
+      <div class="oooi-cell">
+        <label for="t-${t.key}">${t.label} <small class="muted">${t.short}</small></label>
+        <div class="oooi-input">
+          <input id="t-${t.key}" type="time" data-time="${t.key}" value="${esc(v ? toInputTime(v) : '')}">
+          <span class="day-off" data-off="${t.key}">${esc(dayOffset(v, f.schedOut))}</span>
+        </div>
+        <div class="oooi-actions">
+          <button type="button" class="link-btn" data-now="${t.key}">Now</button>
+          <button type="button" class="link-btn" data-clear="${t.key}">Clear</button>
+        </div>
+      </div>`;
+  };
+  return `
+    <div class="flight-hero">
+      <div class="hero-ap">
+        <div class="hero-icao mono">${esc(f.origin?.icao || '????')}</div>
+        <div class="muted">${esc(f.origin?.city || f.origin?.name || '')}</div>
+        <div class="hero-time mono">${fmtTime(f.schedOut)} <small>${tzLabel()}</small></div>
+      </div>
+      <div class="hero-mid">
+        <div class="hero-flt mono">${esc(f.flightNumber || '')}${f.callsign && f.callsign !== f.flightNumber ? ` <small class="muted">(${esc(f.callsign)})</small>` : ''}</div>
+        <div class="hero-line"><span></span><svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" transform="rotate(90 12 12)"/></svg><span></span></div>
+        <div class="muted small">${fmtDur(store.schedBlockMinutes(f))} block${dist ? ` · ${Math.round(dist)} nm` : ''}</div>
+        <div>${statusBadge(st)}</div>
+      </div>
+      <div class="hero-ap right">
+        <div class="hero-icao mono">${esc(f.destination?.icao || '????')}</div>
+        <div class="muted">${esc(f.destination?.city || f.destination?.name || '')}</div>
+        <div class="hero-time mono">${fmtTime(f.schedIn)} <small>${tzLabel()}</small>${dayOffset(f.schedIn, f.schedOut) ? ` <sup>${dayOffset(f.schedIn, f.schedOut)}</sup>` : ''}</div>
+      </div>
+    </div>
+
+    <div class="detail-meta">
+      <div><span class="muted">Date</span><b>${esc(fmtDate(f.schedOut))}</b></div>
+      <div><span class="muted">Aircraft</span><b class="mono">${esc(f.aircraftType || '–')}${f.registration ? ' · ' + esc(f.registration) : ''}</b></div>
+      <div><span class="muted">Departure</span><b>${esc(relativeFromNow(f.schedOut))}</b></div>
+      ${f.route ? `<div class="span-all"><span class="muted">Route</span><b class="mono route-text">${esc(f.route)}</b></div>` : ''}
+    </div>
+
+    <section class="panel-section">
+      <div class="section-head">
+        <h3>Actual times <small class="muted">(${tzLabel()})</small></h3>
+        <span class="muted small">Enter times as you fly – a day change is detected automatically.</span>
+      </div>
+      <div class="oooi-grid">${OOOI.map(timeCell).join('')}</div>
+      <div class="oooi-extra">
+        <label class="field"><span>Landing rate (fpm)</span>
+          <input type="number" data-num="landingRate" step="1" placeholder="-150" value="${esc(f.landingRate ?? '')}"></label>
+        <label class="field"><span>Fuel used (${esc(sb?.units || 'kg')})</span>
+          <input type="number" data-num="fuelUsed" step="1" min="0" value="${esc(f.fuelUsed ?? '')}"></label>
+        <label class="field"><span>Network / remarks</span>
+          <input data-str="logRemarks" placeholder="VATSIM, IVAO, offline…" value="${esc(f.logRemarks || '')}"></label>
+      </div>
+      <div class="delay-box" id="delay-box"></div>
+      <div class="oooi-summary" id="oooi-summary"></div>
+    </section>
+
+    <section class="panel-section">
+      <div class="section-head">
+        <h3>SimBrief</h3>
+        <div class="btn-row">
+          <a class="btn btn-ghost btn-sm" href="${esc(dispatchUrl(f))}" target="_blank" rel="noopener">Plan in SimBrief ↗</a>
+          <button class="btn btn-ghost btn-sm" data-act="fetch-ofp">Fetch latest OFP</button>
+        </div>
+      </div>
+      ${sb ? ofpSummaryHtml(sb) : '<p class="muted small">No flight plan attached. Plan this flight in SimBrief, then fetch the OFP to attach the route, fuel and planned times.</p>'}
+    </section>
+
+    ${f.notes ? `<section class="panel-section"><h3>Notes</h3><p class="notes">${esc(f.notes)}</p></section>` : ''}`;
+}
+
+function summaryHtml(f) {
+  const block = store.blockMinutes(f);
+  const air = diffMin(f.actualOff, f.actualOn);
+  const depDelay = diffMin(f.schedOut, f.actualOut);
+  const arrDelay = diffMin(f.schedIn, f.actualIn);
+  const taxiOut = diffMin(f.actualOut, f.actualOff);
+  const taxiIn = diffMin(f.actualOn, f.actualIn);
+  const item = (label, val, extra = '') => `<div><span class="muted">${label}</span><b class="mono">${val}</b>${extra}</div>`;
+  return [
+    item('Block time', fmtDur(block)),
+    item('Flight time', fmtDur(air != null && air >= 0 ? air : null)),
+    item('Taxi out / in', `${fmtDur(taxiOut)} / ${fmtDur(taxiIn)}`),
+    item('Departure', f.actualOut ? fmtTime(f.actualOut) : '–', delayText(depDelay)),
+    item('Arrival', f.actualIn ? fmtTime(f.actualIn) : '–', delayText(arrDelay)),
+  ].join('');
+}
+
+export function openFlightDetails(id) {
+  const f0 = store.getFlight(id);
+  if (!f0) return;
+  let f = structuredClone(f0);
+  let dirty = false;
+
+  // ---- delay codes (rows being edited; only valid codes are stored in f.delays)
+  let rows = (f.delays || []).map((x) => ({ text: delayLabel(x.code), min: x.min }));
+  const rowsSum = (except) => rows.reduce((s, r) => (r === except ? s : s + (Number(r.min) || 0)), 0);
+  const syncDelays = () => {
+    const valid = rows.map((r) => ({ code: normalizeDelayCode(r.text), min: Number(r.min) || 0 })).filter((x) => x.code);
+    if (valid.length) f.delays = valid; else delete f.delays;
+  };
+  const delayProblem = () => {
+    const bad = rows.find((r) => r.text.trim() && !normalizeDelayCode(r.text));
+    if (bad) return `"${bad.text.trim()}" is not a valid IATA delay code.`;
+    return delayCodeProblem(f);
+  };
+  const renderDelays = () => {
+    const box = $('#delay-box', m.el);
+    if (!box) return;
+    const dep = departureDelay(f);
+    const required = delayCodeRequired(f);
+    if (required && !rows.length) rows.push({ text: '', min: dep });
+    if (!required && !rows.length && !(dep > 0)) { box.innerHTML = ''; box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = `
+      <div class="delay-head">
+        <h4>Delay codes ${required ? '<span class="req-badge">required</span>' : '<small class="muted">optional</small>'}</h4>
+        <span class="muted small">${dep != null ? `Departure delay <b class="mono">${dep > 0 ? '+' : ''}${dep} min</b> · ` : ''}codes are required above ${DELAY_CODE_THRESHOLD} min</span>
+      </div>
+      ${delayDatalistHtml('delay-codes-list')}
+      <div class="delay-rows">
+        ${rows.map((r, i) => {
+          const code = normalizeDelayCode(r.text);
+          return `<div class="delay-row" data-row="${i}">
+            <input class="mono upper delay-code ${r.text.trim() && !code ? 'invalid' : ''}" list="delay-codes-list" data-dcode="${i}" value="${esc(r.text)}" placeholder="e.g. 93 or RA" aria-label="Delay code" maxlength="40">
+            <span class="delay-desc ${code ? '' : 'muted'}" data-ddesc="${i}">${esc(code ? delayDescription(code) : 'Type a code or pick one from the list')}</span>
+            <label class="delay-min"><input type="number" min="1" step="1" data-dmin="${i}" value="${esc(r.min ?? '')}" aria-label="Minutes"><span class="muted">min</span></label>
+            <button type="button" class="btn btn-icon btn-sm" data-drem="${i}" aria-label="Remove delay code" title="Remove">×</button>
+          </div>`;
+        }).join('')}
+      </div>
+      <div class="delay-foot">
+        ${rows.length < 4 ? '<button type="button" class="link-btn" data-dadd>+ Add delay code</button>' : '<span></span>'}
+        <p class="form-error" id="delay-error" hidden></p>
+      </div>`;
+    bindDelays();
+  };
+  const showDelayError = (msg, withDiscard = false) => {
+    const el = $('#delay-error', m.el);
+    if (!el) return;
+    el.hidden = !msg;
+    el.innerHTML = msg ? `${esc(msg)}${withDiscard ? ' <button type="button" class="link-btn" data-discard>Discard changes</button>' : ''}` : '';
+    el.querySelector('[data-discard]')?.addEventListener('click', () => { dirty = false; m.close(); });
+    $('#delay-box', m.el)?.classList.toggle('has-error', !!msg);
+  };
+  const bindDelays = () => {
+    $$('[data-dcode]', m.el).forEach((inp) => inp.addEventListener('input', () => {
+      const r = rows[+inp.dataset.dcode];
+      r.text = inp.value;
+      const code = normalizeDelayCode(inp.value);
+      const desc = $(`[data-ddesc="${inp.dataset.dcode}"]`, m.el);
+      desc.textContent = code ? delayDescription(code) : (inp.value.trim() ? 'Unknown code' : 'Type a code or pick one from the list');
+      desc.classList.toggle('muted', !code);
+      inp.classList.toggle('invalid', !!inp.value.trim() && !code);
+      syncDelays();
+      dirty = true;
+      showDelayError('');
+    }));
+    $$('[data-dcode]', m.el).forEach((inp) => inp.addEventListener('change', () => {
+      const code = normalizeDelayCode(inp.value);
+      if (code) { inp.value = delayLabel(code); rows[+inp.dataset.dcode].text = inp.value; }
+    }));
+    $$('[data-dmin]', m.el).forEach((inp) => inp.addEventListener('input', () => {
+      rows[+inp.dataset.dmin].min = inp.value === '' ? null : Math.round(Number(inp.value));
+      syncDelays();
+      dirty = true;
+      showDelayError('');
+    }));
+    $$('[data-drem]', m.el).forEach((b) => b.addEventListener('click', () => {
+      rows.splice(+b.dataset.drem, 1);
+      syncDelays();
+      dirty = true;
+      renderDelays();
+    }));
+    $('[data-dadd]', m.el)?.addEventListener('click', () => {
+      const dep = departureDelay(f) || 0;
+      rows.push({ text: '', min: Math.max(0, dep - rowsSum()) || null });
+      dirty = true;
+      renderDelays();
+      $$('[data-dcode]', m.el).at(-1)?.focus();
+    });
+  };
+  /** After times change: keep a single code's minutes equal to the delay and refresh the box. */
+  const onDelayChange = () => {
+    const dep = departureDelay(f);
+    if (rows.length === 1 && dep > 0) rows[0].min = dep;
+    if (!delayCodeRequired(f)) rows = rows.filter((r) => r.text.trim());
+    syncDelays();
+    renderDelays();
+  };
+  const validateBeforeClose = () => {
+    if (!dirty) return true;
+    const problem = delayProblem();
+    if (!problem) return true;
+    showDelayError(problem, true);
+    $('#delay-box', m.el)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    ($$('.delay-code', m.el).find((i) => !normalizeDelayCode(i.value)) || $('[data-dmin]', m.el))?.focus();
+    return false;
+  };
+
+  const m = openModal({
+    beforeClose: () => validateBeforeClose(),
+    title: `${f.flightNumber || 'Flight'} · ${store.routeLabel(f)}`,
+    size: 'lg',
+    className: 'flight-details',
+    body: '',
+    footer: `
+      <div class="footer-left">
+        <button class="btn btn-ghost btn-sm danger-text" data-act="delete">Delete</button>
+        <button class="btn btn-ghost btn-sm" data-act="cancel-flight"></button>
+        <button class="btn btn-ghost btn-sm" data-act="duplicate">Duplicate</button>
+        <button class="btn btn-ghost btn-sm" data-act="return">Add return flight</button>
+      </div>
+      <button class="btn btn-ghost" data-act="edit">Edit flight</button>
+      <button class="btn btn-primary" data-act="save">Save</button>`,
+    onClose: () => {
+      if (dirty) {
+        store.saveFlight(f);
+        toast('Actual times saved.', 'success');
+      }
+    },
+  });
+
+  const render = () => {
+    m.body.innerHTML = detailsHtml(f);
+    $('[data-act=cancel-flight]', m.el).textContent = f.cancelled ? 'Reinstate flight' : 'Cancel flight';
+    updateSummary();
+    bind();
+  };
+  const updateSummary = () => {
+    const box = $('#oooi-summary', m.el);
+    if (box) box.innerHTML = summaryHtml(f);
+    const badge = $('.hero-mid .badge', m.el);
+    if (badge) badge.outerHTML = statusBadge(store.flightStatus(f));
+    $$('[data-off]', m.el).forEach((el) => { el.textContent = dayOffset(f[el.dataset.off], f.schedOut); });
+    const dep = `${departureDelay(f)}|${f.cancelled}`;
+    if (dep !== lastDep || !$('#delay-box', m.el)?.dataset.ready) {
+      lastDep = dep;
+      onDelayChange();
+      const box = $('#delay-box', m.el);
+      if (box) box.dataset.ready = '1';
+    }
+  };
+  let lastDep = null;
+
+  const setTime = (key, value) => {
+    const idx = OOOI.findIndex((t) => t.key === key);
+    // the previous recorded event (or the schedule) anchors the date
+    let prev = null;
+    for (let i = idx - 1; i >= 0; i--) if (f[OOOI[i].key]) { prev = f[OOOI[i].key]; break; }
+    const near = prev || (idx >= 2 ? f.schedIn : f.schedOut);
+    f[key] = value ? resolveClockTime(value, f.schedOut, near, prev) : null;
+    if (!f[key]) delete f[key];
+    dirty = true;
+    updateSummary();
+  };
+
+  const bind = () => {
+    $$('[data-time]', m.el).forEach((inp) => inp.addEventListener('change', () => setTime(inp.dataset.time, inp.value)));
+    $$('[data-now]', m.el).forEach((b) => b.addEventListener('click', () => {
+      const key = b.dataset.now;
+      f[key] = new Date(Math.floor(Date.now() / 60000) * 60000).toISOString();
+      $(`[data-time=${key}]`, m.el).value = toInputTime(f[key]);
+      dirty = true;
+      updateSummary();
+    }));
+    $$('[data-clear]', m.el).forEach((b) => b.addEventListener('click', () => {
+      const key = b.dataset.clear;
+      delete f[key];
+      $(`[data-time=${key}]`, m.el).value = '';
+      dirty = true;
+      updateSummary();
+    }));
+    $$('[data-num]', m.el).forEach((inp) => inp.addEventListener('change', () => {
+      const v = inp.value === '' ? null : Number(inp.value);
+      if (v == null || !Number.isFinite(v)) delete f[inp.dataset.num]; else f[inp.dataset.num] = v;
+      dirty = true;
+    }));
+    $$('[data-str]', m.el).forEach((inp) => inp.addEventListener('change', () => { f[inp.dataset.str] = inp.value.trim(); dirty = true; }));
+    const fetchBtn = $('[data-act=fetch-ofp]', m.el);
+    fetchBtn?.addEventListener('click', async () => {
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = 'Fetching…';
+      try {
+        const ofp = await fetchLatestOfp();
+        const mismatch = ofp.origin.icao !== f.origin?.icao || ofp.destination.icao !== f.destination?.icao;
+        if (mismatch && !(await confirmDialog(`Your latest SimBrief OFP is for ${ofp.origin.icao} → ${ofp.destination.icao}, but this flight is ${store.routeLabel(f)}. Attach it anyway and update the airports?`, { okText: 'Attach anyway' }))) {
+          return;
+        }
+        const updateSchedule = await confirmDialog(`Use the OFP's scheduled times (${fmtTime(ofp.schedOut)}–${fmtTime(ofp.schedIn)} ${tzLabel()}) for this flight?`, { title: 'Scheduled times', okText: 'Use OFP times' });
+        applyOfp(f, ofp, { updateSchedule, overwriteAirports: mismatch });
+        dirty = true;
+        render();
+        toast('SimBrief OFP attached.', 'success');
+      } catch (e) {
+        toast(e.message, 'error', 6000);
+      } finally {
+        if (fetchBtn.isConnected) { fetchBtn.disabled = false; fetchBtn.textContent = 'Fetch latest OFP'; }
+      }
+    });
+  };
+
+  render();
+
+  $('[data-act=save]', m.el).onclick = () => m.requestClose();
+  $('[data-act=edit]', m.el).onclick = () => {
+    if (!validateBeforeClose()) return;
+    if (dirty) { store.saveFlight(f); dirty = false; }
+    m.close();
+    openFlightEditor(store.getFlight(id));
+  };
+  $('[data-act=delete]', m.el).onclick = async () => {
+    if (await confirmDialog(`Delete ${f.flightNumber} ${store.routeLabel(f)} on ${fmtDate(f.schedOut)}?`, { okText: 'Delete', danger: true })) {
+      dirty = false;
+      store.deleteFlight(id);
+      m.close();
+      toast('Flight deleted.', 'info');
+    }
+  };
+  $('[data-act=cancel-flight]', m.el).onclick = () => {
+    f.cancelled = !f.cancelled;
+    dirty = true;
+    $('[data-act=cancel-flight]', m.el).textContent = f.cancelled ? 'Reinstate flight' : 'Cancel flight';
+    updateSummary();
+  };
+  $('[data-act=duplicate]', m.el).onclick = () => {
+    if (!validateBeforeClose()) return;
+    const tpl = { ...f };
+    for (const k of ['id', 'actualOut', 'actualOff', 'actualOn', 'actualIn', 'landingRate', 'fuelUsed', 'logRemarks', 'cancelled', 'simbrief', 'delays', 'createdAt', 'updatedAt', 'updatedBy']) delete tpl[k];
+    const next = addDaysKey(toInputDate(f.schedOut), 1);
+    tpl.schedOut = fromInputs(next, toInputTime(f.schedOut));
+    tpl.schedIn = new Date(new Date(tpl.schedOut).getTime() + store.schedBlockMinutes(f) * 60000).toISOString();
+    m.close();
+    openFlightEditor(null, { template: tpl, date: next });
+  };
+  $('[data-act=return]', m.el).onclick = () => {
+    if (!validateBeforeClose()) return;
+    const block = store.schedBlockMinutes(f);
+    const out = new Date(new Date(f.schedIn).getTime() + 60 * 60000);
+    out.setUTCMinutes(Math.ceil(out.getUTCMinutes() / 5) * 5, 0, 0);
+    const tpl = {
+      flightNumber: nextFlightNumber(f.flightNumber),
+      origin: f.destination,
+      destination: f.origin,
+      aircraftType: f.aircraftType,
+      registration: f.registration,
+      schedOut: out.toISOString(),
+      schedIn: new Date(out.getTime() + block * 60000).toISOString(),
+    };
+    m.close();
+    openFlightEditor(null, { template: tpl, date: toInputDate(tpl.schedOut) });
+  };
+}
