@@ -93,7 +93,8 @@ export function render(el) {
             <li>A forgotten password cannot be read or reset from CrewRoster. In the Firebase console (Authentication → Users)
               you can delete that login, then delete the account here and create it again.</li>
             <li>Deleting an account removes its profile and roster data. The login itself stays in Firebase Authentication until you delete it there,
-              so the username cannot be reused before that. Disabling an account is reversible and keeps all data.</li>
+              so to reuse the username either enter the password it had or delete the login there first.
+              Disabling an account is reversible and keeps all data.</li>
             <li>Cloud project: <code>${esc(cloud.projectId())}</code>${cloud.usingEmulator ? ' (local emulator)' : ''}.</li>
           </ul>
         </div>

@@ -101,14 +101,31 @@ export async function getSetupState() {
   }
 }
 
-/** Creates a Firebase Auth account without touching the current session (uses a temporary app). */
+/**
+ * Creates a Firebase Auth account without touching the current session (uses a temporary app).
+ * A login left over from a deleted or half-created account (no profile in Firestore) is reused when the
+ * given password matches it – the app cannot delete logins, only the Firebase console can.
+ */
 async function createAuthUser(username, password) {
   const sec = fb.initializeApp(config, 'account-' + Date.now());
   const secAuth = fb.initializeAuth(sec, { persistence: fb.inMemoryPersistence });
   if (emulator) fb.connectAuthEmulator(secAuth, 'http://127.0.0.1:9099', { disableWarnings: true });
   try {
-    const cred = await fb.createUserWithEmailAndPassword(secAuth, emailFor(username), password);
-    return cred.user.uid;
+    try {
+      return (await fb.createUserWithEmailAndPassword(secAuth, emailFor(username), password)).user.uid;
+    } catch (e) {
+      if (e.code !== 'auth/email-already-in-use') throw e;
+    }
+    let uid;
+    try {
+      uid = (await fb.signInWithEmailAndPassword(secAuth, emailFor(username), password)).user.uid;
+    } catch {
+      throw Object.assign(new Error(`A login named ${username.toUpperCase()} is left over in Firebase from a deleted or unfinished account. ` +
+        'Enter the password it had, or delete it in the Firebase console (Authentication → Users) and try again.'), { code: 'crew/orphan-login' });
+    }
+    const existing = await fb.getDoc(fb.doc(db, 'users', uid)).catch(() => null);
+    if (existing && existing.exists()) throw Object.assign(new Error('This username is already taken.'), { code: 'auth/email-already-in-use' });
+    return uid;
   } finally {
     await fb.signOut(secAuth).catch(() => {});
     await fb.deleteApp(sec).catch(() => {});
