@@ -3,7 +3,7 @@
 import * as store from './store.js';
 import * as cloud from './cloud.js';
 import { esc, toast, openModal, promptDialog, $ } from './ui.js';
-import { ataOptionsHtml, ataLabel } from './ata.js';
+import { ataOptionsHtml, ataSectionOptionsHtml, ataLabel } from './ata.js';
 
 const when = (ms) => (ms ? new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -31,8 +31,12 @@ export function openDefectReport({ reg = '', flight = null } = {}) {
             ${regU && !known ? `<option value="${esc(regU)}" selected>${esc(regU)} (not in the fleet database)</option>` : ''}
           </select></label>
         <label class="field"><span>ATA 100 chapter</span><select name="ata" required>${ataOptionsHtml()}</select></label>
-        <label class="field"><span>Component / section <em>optional</em></span>
-          <input name="section" maxlength="60" placeholder="e.g. 32-42 brakes, left main gear"></label>
+        <label class="field"><span>Section <em>optional</em></span>
+          <select name="sectionPick" disabled>${ataSectionOptionsHtml('')}</select></label>
+        <label class="field" id="section-other" hidden><span>Section (not in the list)</span>
+          <input name="section" maxlength="60" placeholder="e.g. 32-42 brakes"></label>
+        <label class="field"><span>Location / component <em>optional</em></span>
+          <input name="location" maxlength="60" placeholder="e.g. left main gear, brake 2"></label>
         <label class="field"><span>Defect description</span>
           <textarea name="description" rows="3" maxlength="600" required placeholder="What happened, when, flight phase, ECAM/EICAS messages…"></textarea></label>
         <p class="hint">OCC is notified at once and decides whether the aircraft is AOG or taken out of service.</p>
@@ -43,6 +47,16 @@ export function openDefectReport({ reg = '', flight = null } = {}) {
   const f = $('#defect-form', m.el);
   const err = $('.form-error', f);
   $('[data-act=cancel]', m.el).onclick = () => m.close();
+  const other = $('#section-other', f);
+  f.ata.addEventListener('change', () => {
+    f.sectionPick.innerHTML = ataSectionOptionsHtml(f.ata.value);
+    f.sectionPick.disabled = !f.ata.value;
+    other.hidden = true;
+  });
+  f.sectionPick.addEventListener('change', () => {
+    other.hidden = f.sectionPick.value !== '__other';
+    if (!other.hidden) f.section.focus();
+  });
   const send = $('[data-act=send]', m.el);
   send.onclick = async () => {
     err.hidden = true;
@@ -52,7 +66,7 @@ export function openDefectReport({ reg = '', flight = null } = {}) {
     if (!f.description.value.trim()) return fail('Describe the defect.');
     send.disabled = true;
     try {
-      const p = store.reportDefect({ reg: f.reg.value, ata: f.ata.value, section: f.section.value.trim(), description: f.description.value.trim(), flight });
+      const p = store.reportDefect({ reg: f.reg.value, ata: f.ata.value, section: [f.sectionPick.value === '__other' ? f.section.value.trim() : f.sectionPick.value, f.location.value.trim()].filter(Boolean).join(' · '), description: f.description.value.trim(), flight });
       m.close();
       toast('Defect reported to OCC.', 'success');
       await p;
