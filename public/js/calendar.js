@@ -1,7 +1,7 @@
 // Calendar view (main screen): month / week / list views plus the "next flight" sidebar.
 // Shows flights and roster duties (OFF, HP, SICK, STBY, RSVR).
 import * as store from './store.js';
-import { esc, openModal, statusBadge, $, $$ } from './ui.js';
+import { esc, openModal, statusBadge, toast, $, $$ } from './ui.js';
 import {
   todayKey, dayKey, addDaysKey, keyToUTC, utcToKey, dowOfKey, dayRange, fmtTime, fmtKey, fmtDur, fmtDate,
   MONTHS_LONG, DAYS, tzLabel, relativeFromNow,
@@ -150,10 +150,11 @@ function weekHtml() {
         const { top, h } = segment(new Date(f.schedOut).getTime(), new Date(f.schedIn).getTime(), ds, de);
         const st = store.flightStatus(f);
         const cont = new Date(f.schedOut).getTime() < ds;
-        return `<button class="week-block st-${st}" data-flight="${esc(f.id)}" style="top:${top}px;height:${h}px">
+        const mv = canMoveFlight(f);
+        return `<button class="week-block st-${st}${mv ? ' movable' : ''}" data-flight="${esc(f.id)}" style="top:${top}px;height:${h}px"${mv ? ' title="Drag to move"' : ''}>
             <b class="mono">${esc(f.origin?.icao)}–${esc(f.destination?.icao)}</b>
             <span>${esc(f.flightNumber)}${cont ? ' (cont.)' : ''}</span>
-            <span class="mono muted">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
+            <span class="mono muted wk-time">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           </button>`;
       }).join('');
     const allDay = store.dutiesOnDay(k).find((x) => x.dateFrom);
@@ -367,6 +368,93 @@ export function render(el) {
 
 const drag = { start: null, end: null, moved: false };
 
+// ---------------------------------------------------------------- week view: drag a flight to move it
+// Up/down changes the time (5-minute steps), left/right the day; the block time stays the same.
+
+const SNAP_MIN = 5;
+let move = null;
+let suppressClick = false;
+
+/** Flights not flown yet can be moved (once times are logged, the schedule is history). */
+function canMoveFlight(f) {
+  if (!f) return false;
+  const st = store.flightStatus(f);
+  return st !== 'completed' && st !== 'enroute';
+}
+
+function moveDelta(m) {
+  const dayShift = dayRange(m.cols[m.idx].dataset.day)[0].getTime() - dayRange(m.srcDay)[0].getTime();
+  return dayShift + m.minutes * 60000;
+}
+const shiftIso = (iso, ms) => new Date(new Date(iso).getTime() + ms).toISOString();
+
+function startMove(e) {
+  if (ui.mode !== 'week' || e.button !== 0 || e.pointerType === 'touch') return;
+  const b = e.target.closest('.week-block.movable');
+  if (!b) return;
+  const f = store.getFlight(b.dataset.flight);
+  if (!canMoveFlight(f)) return;
+  e.preventDefault(); // no text selection while dragging
+  const scroller = $('.week-scroll', root);
+  const cols = $$('.week-col', root);
+  const col = b.closest('.week-col');
+  move = {
+    f, b, cols, scroller, srcDay: col.dataset.day, idx: cols.indexOf(col), srcIdx: cols.indexOf(col),
+    x0: e.clientX, y0: e.clientY, scroll0: scroller.scrollTop, top0: parseFloat(b.style.top) || 0, minutes: 0, started: false,
+  };
+}
+
+function dragMove(e) {
+  const m = move;
+  if (!m) return;
+  if (!m.started) {
+    if (Math.hypot(e.clientX - m.x0, e.clientY - m.y0) < 5) return;
+    m.started = true;
+    m.b.classList.add('dragging');
+    document.body.classList.add('cal-dragging');
+  }
+  e.preventDefault();
+  // keep the pointer's column, and scroll when near the top or bottom edge
+  const idx = m.cols.findIndex((c) => { const r = c.getBoundingClientRect(); return e.clientX >= r.left && e.clientX < r.right; });
+  if (idx >= 0) m.idx = idx;
+  const sr = m.scroller.getBoundingClientRect();
+  if (e.clientY < sr.top + 28) m.scroller.scrollTop -= 14;
+  else if (e.clientY > sr.bottom - 28) m.scroller.scrollTop += 14;
+  const dy = e.clientY - m.y0 + (m.scroller.scrollTop - m.scroll0);
+  m.minutes = Math.round((dy / HOUR_PX) * 60 / SNAP_MIN) * SNAP_MIN;
+  if (m.b.parentElement !== m.cols[m.idx]) m.cols[m.idx].appendChild(m.b);
+  m.b.style.top = `${m.top0 + (m.minutes / 60) * HOUR_PX}px`;
+  const d = moveDelta(m);
+  const out = shiftIso(m.f.schedOut, d);
+  const t = $('.wk-time', m.b);
+  if (t) t.textContent = `${fmtTime(out)}–${fmtTime(shiftIso(m.f.schedIn, d))}${m.idx !== m.srcIdx ? ' · ' + fmtDate(out, { year: false }) : ''}`;
+}
+
+function endMove() {
+  const m = move;
+  move = null;
+  if (!m?.started) return;
+  document.body.classList.remove('cal-dragging');
+  suppressClick = true; // the click that follows the drop must not open the flight
+  setTimeout(() => { suppressClick = false; }, 0);
+  const d = moveDelta(m);
+  if (!d) { render(root); return; }
+  const before = structuredClone(m.f);
+  const after = { ...structuredClone(m.f), schedOut: shiftIso(m.f.schedOut, d), schedIn: shiftIso(m.f.schedIn, d) };
+  store.saveFlight(after);
+  render(root);
+  toast(`${after.flightNumber || 'Flight'} moved to ${fmtDate(after.schedOut, { year: false })} ${fmtTime(after.schedOut)}–${fmtTime(after.schedIn)} ${tzLabel()}`,
+    'success', 7000, { label: 'Undo', onClick: () => store.saveFlight(before) });
+}
+
+function cancelMove() {
+  if (!move) return;
+  const started = move.started;
+  move = null;
+  document.body.classList.remove('cal-dragging');
+  if (started) render(root);
+}
+
 function rangeKeys(a, b) {
   if (a > b) [a, b] = [b, a];
   const keys = [];
@@ -383,7 +471,7 @@ function bindOnce(el) {
   el.dataset.bound = '1';
   el.addEventListener('click', (e) => {
     const t = e.target;
-    if (drag.moved) return; // end of a drag selection
+    if (drag.moved || suppressClick) return; // end of a drag selection or of moving a flight
     const nav = t.closest('[data-nav]');
     if (nav) {
       const n = +nav.dataset.nav;
@@ -418,6 +506,13 @@ function bindOnce(el) {
     const col = e.target.closest('.week-col');
     if (col && !e.target.closest('button')) openFlightEditor(null, { date: col.dataset.day });
   });
+
+  // week view: move flights by dragging
+  el.addEventListener('pointerdown', startMove);
+  window.addEventListener('pointermove', dragMove);
+  window.addEventListener('pointerup', endMove);
+  window.addEventListener('pointercancel', cancelMove);
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && move?.started) { e.stopPropagation(); cancelMove(); } }, true);
 
   // drag across month cells to select several days
   el.addEventListener('mousedown', (e) => {

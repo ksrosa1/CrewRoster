@@ -7,17 +7,26 @@ export function esc(v) {
 export function $(sel, root = document) { return root.querySelector(sel); }
 export function $$(sel, root = document) { return Array.from(root.querySelectorAll(sel)); }
 
-export function toast(message, type = 'info', ms = 3500) {
+/** Shows a toast. `action` ({ label, onClick }) adds a button, e.g. Undo. */
+export function toast(message, type = 'info', ms = 3500, action = null) {
   const root = document.getElementById('toast-root');
   const el = document.createElement('div');
   el.className = `toast toast-${type}`;
   el.textContent = message;
-  root.appendChild(el);
-  requestAnimationFrame(() => el.classList.add('show'));
-  setTimeout(() => {
+  const hide = () => {
     el.classList.remove('show');
     setTimeout(() => el.remove(), 300);
-  }, ms);
+  };
+  if (action) {
+    const b = document.createElement('button');
+    b.className = 'toast-action';
+    b.textContent = action.label;
+    b.onclick = () => { hide(); action.onClick(); };
+    el.appendChild(b);
+  }
+  root.appendChild(el);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(hide, ms);
 }
 
 const modalStack = [];

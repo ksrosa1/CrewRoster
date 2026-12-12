@@ -729,3 +729,11 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .review-locked .modal-body a:not(#report-section a) { pointer-events: none; opacity: 0.5; }
 .review-locked .modal-body :is(input, select, textarea):disabled { opacity: 0.6; cursor: not-allowed; }
 .review-locked .modal-body button:disabled, .review-locked .modal-footer .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* week view: moving flights */
+.week-block.movable { cursor: grab; }
+.week-block.dragging { z-index: 6; opacity: 0.9; cursor: grabbing; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); outline: 1px solid var(--accent); }
+body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-select: none; }
+.toast { display: flex; align-items: center; gap: 12px; }
+.toast-action { margin-left: auto; background: none; border: 1px solid var(--border-strong); color: var(--accent); border-radius: 6px; padding: 3px 10px; font: 600 12px var(--font); cursor: pointer; }
+.toast-action:hover { background: var(--surface-2); }
