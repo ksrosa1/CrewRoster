@@ -709,7 +709,7 @@ export function openFlightDetails(id) {
         : '<p class="muted small">The pilot has not submitted the report yet.</p>';
     } else if (st === 'submitted') {
       body = staff
-        ? `<label class="field"><span>Comment to the pilot <em>required when rejecting</em></span><textarea rows="2" data-rep-comment maxlength="1000"></textarea></label>
+        ? `<p class="muted small">The flight is read-only while you review the report.</p><label class="field"><span>Comment to the pilot <em>required when rejecting</em></span><textarea rows="2" data-rep-comment maxlength="1000"></textarea></label>
            <div class="btn-row"><button class="btn btn-primary btn-sm" data-rep="accept">Accept</button><button class="btn btn-ghost btn-sm danger-text" data-rep="reject">Reject…</button></div>`
         : '<p class="muted small">OCC will review the report. You will get a notification.</p>';
     } else if (st === 'rejected') {
@@ -727,6 +727,15 @@ export function openFlightDetails(id) {
     // an accepted report locks the pilot's log entries
     const locked = st === 'accepted' && !staff;
     $$('#oooi-section input, #oooi-section select, #oooi-section button', m.el).forEach((x) => { x.disabled = locked; });
+    // OCC reviewing a submitted report: everything except the review is read-only
+    const reviewLock = staff && st === 'submitted';
+    m.el.classList.toggle('review-locked', reviewLock);
+    $$('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button, .modal-footer button', m.el)
+      .filter((x) => !x.closest('#report-section'))
+      .forEach((x) => {
+        if (reviewLock && !x.disabled) { x.disabled = true; x.dataset.reviewLock = '1'; }
+        else if (!reviewLock && x.dataset.reviewLock) { x.disabled = false; delete x.dataset.reviewLock; }
+      });
     $$('[data-rep]', box).forEach((b) => b.addEventListener('click', () => reportAction(b.dataset.rep, b)));
   };
   const reportAction = async (act, btn) => {

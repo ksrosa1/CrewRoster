@@ -726,3 +726,6 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .note-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .note-body { margin: 2px 0; white-space: pre-line; font-size: 13px; color: var(--text); }
 .notes-panel .modal-body { max-height: 65vh; overflow: auto; }
+.review-locked .modal-body a:not(#report-section a) { pointer-events: none; opacity: 0.5; }
+.review-locked .modal-body :is(input, select, textarea):disabled { opacity: 0.6; cursor: not-allowed; }
+.review-locked .modal-body button:disabled, .review-locked .modal-footer .btn:disabled { opacity: 0.4; cursor: not-allowed; }
