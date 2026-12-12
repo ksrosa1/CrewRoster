@@ -711,10 +711,10 @@ export function openFlightDetails(id) {
       body = staff
         ? `<p class="muted small">The flight is read-only while you review the report.</p><label class="field"><span>Comment to the pilot <em>required when rejecting</em></span><textarea rows="2" data-rep-comment maxlength="1000"></textarea></label>
            <div class="btn-row"><button class="btn btn-primary btn-sm" data-rep="accept">Accept</button><button class="btn btn-ghost btn-sm danger-text" data-rep="reject">Reject…</button></div>`
-        : '<p class="muted small">OCC will review the report. You will get a notification.</p>';
+        : '<p class="muted small">OCC will review the report. You will get a notification. The logged times are locked until then.</p>';
     } else if (st === 'rejected') {
       body = `<p class="occ-comment">OCC: ${esc(rep.occComment || '')} <span class="muted small">– ${esc(rep.reviewedBy || '')}, ${esc(when(rep.reviewedAt))}</span></p>`
-        + (own ? `<label class="field"><span>Your explanation (required)</span><textarea rows="3" data-rep-comment maxlength="1000" placeholder="Explain or describe what you corrected"></textarea></label>
+        + (own ? `<p class="muted small">You can correct the logged times above, then explain and resubmit.</p><label class="field"><span>Your explanation (required)</span><textarea rows="3" data-rep-comment maxlength="1000" placeholder="Explain or describe what you corrected"></textarea></label>
              <button class="btn btn-primary btn-sm" data-rep="resubmit">Resubmit report</button>`
           : staff ? '<p class="muted small">Waiting for the pilot\'s explanation.</p><button class="btn btn-ghost btn-sm" data-rep="accept">Accept anyway</button>' : '');
     } else if (st === 'accepted') {
@@ -724,8 +724,8 @@ export function openFlightDetails(id) {
     box.innerHTML = `<div class="section-head"><h3>Flight report</h3>${badge}</div>${body}
       ${hist ? `<details class="rep-history"><summary class="small muted">History</summary><ul class="small">${hist}</ul></details>` : ''}
       <p class="form-error" data-rep-error hidden></p>`;
-    // an accepted report locks the pilot's log entries
-    const locked = st === 'accepted' && !staff;
+    // a submitted or accepted report locks the pilot's log entries (a rejected one can be corrected)
+    const locked = (st === 'submitted' || st === 'accepted') && !staff;
     $$('#oooi-section input, #oooi-section select, #oooi-section button', m.el).forEach((x) => { x.disabled = locked; });
     // OCC reviewing a submitted report: everything except the review is read-only
     const reviewLock = staff && st === 'submitted';
