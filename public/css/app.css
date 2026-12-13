@@ -760,3 +760,13 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .week-head, .week-allday { grid-template-columns: 56px repeat(7, minmax(0, 1fr)); }
 .week-cols { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .week-day { min-width: 0; overflow: hidden; white-space: nowrap; }
+
+/* OCC review result on flight tiles */
+.rep-mark { display: inline-flex; flex: none; line-height: 0; vertical-align: -2px; }
+.rep-mark.ok { color: var(--good); }
+.rep-mark.bad { color: var(--critical); }
+.flight-chip.has-rep, .week-block.has-rep { position: relative; padding-right: 20px; }
+.flight-chip .rep-mark { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
+.week-block .rep-mark { position: absolute; right: 4px; top: 4px; }
+.flight-chip .rep-mark { top: 4px; transform: none; }
+.flight-chip .chip-route { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }

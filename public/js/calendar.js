@@ -67,9 +67,26 @@ function dutiesForDay(k) {
     .sort((a, b) => (a.start || '').localeCompare(b.start || ''));
 }
 
+// OCC review of the flight report: green check (accepted) or red cross (rejected) on the flight tile
+const REP_MARKS = {
+  accepted: ['ok', 'Flight report accepted by OCC', 'M4.6 8.4l2.2 2.2 4.6-4.9'],
+  rejected: ['bad', 'Flight report rejected by OCC – explanation needed', 'M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2'],
+};
+function repStatus(f) {
+  const st = store.reportFor(f.id)?.status;
+  return REP_MARKS[st] ? st : '';
+}
+function repMark(f) {
+  const st = repStatus(f);
+  if (!st) return '';
+  const [cls, label, d] = REP_MARKS[st];
+  return `<span class="rep-mark ${cls}" title="${label}" role="img" aria-label="${label}"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><circle cx="8" cy="8" r="8" fill="currentColor"/><path d="${d}" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>`;
+}
+
 function chip(f, { showTime = true } = {}) {
   const st = store.flightStatus(f);
-  return `<button class="flight-chip st-${st}" data-flight="${esc(f.id)}" title="${esc(`${f.flightNumber} ${store.routeLabel(f)} · ${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)} ${tzLabel()}`)}">
+  const rep = repStatus(f);
+  return `<button class="flight-chip st-${st}${rep ? ' has-rep' : ''}" data-flight="${esc(f.id)}" title="${esc(`${f.flightNumber} ${store.routeLabel(f)} · ${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)} ${tzLabel()}${rep ? ` · report ${rep}` : ''}`)}">${repMark(f)}
       ${showTime ? `<span class="chip-time mono">${fmtTime(f.schedOut)}</span>` : ''}
       <span class="chip-route mono">${esc(f.origin?.icao || '')}–${esc(f.destination?.icao || '')}</span>
       <span class="chip-flt">${esc(f.flightNumber || '')}</span>
@@ -174,9 +191,9 @@ function weekHtml() {
         const st = store.flightStatus(f);
         const cont = new Date(f.schedOut).getTime() < ds;
         const mv = canMoveFlight(f);
-        return `<button class="week-block st-${st}${mv ? ' movable' : ''}" data-flight="${esc(f.id)}" style="top:${top}px;height:${h}px"${mv ? ' title="Drag to move"' : ''}>
+        return `<button class="week-block st-${st}${mv ? ' movable' : ''}${repStatus(f) ? ' has-rep' : ''}" data-flight="${esc(f.id)}" style="top:${top}px;height:${h}px"${mv ? ' title="Drag to move"' : ''}>
             <b class="mono">${esc(f.origin?.icao)}–${esc(f.destination?.icao)}</b>
-            <span>${esc(f.flightNumber)}${cont ? ' (cont.)' : ''}</span>
+            ${repMark(f)}<span>${esc(f.flightNumber)}${cont ? ' (cont.)' : ''}</span>
             <span class="mono muted wk-time">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           </button>`;
       }).join('');
@@ -256,7 +273,7 @@ function listHtml(byDay) {
         ${(byDay.get(k) || []).map((f) => {
           const st = store.flightStatus(f);
           return `${before(f)}<button class="list-row st-${st}" data-flight="${esc(f.id)}">
-          <span class="mono b">${esc(f.flightNumber)}</span>
+          <span class="mono b">${esc(f.flightNumber)} ${repMark(f)}</span>
           <span class="mono">${esc(f.origin?.icao)} → ${esc(f.destination?.icao)}</span>
           <span class="mono">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           <span class="mono muted">${esc(f.aircraftType || '')}</span>
@@ -605,7 +622,7 @@ function openDayPanel(keys, { onClose } = {}) {
           </button>`).join('')}</div>` : ''}
         ${flights.length ? `<div class="day-list">${flights.map((f) => `
           <button class="list-row compact st-${store.flightStatus(f)}" data-flight="${esc(f.id)}">
-            <span class="mono b">${esc(f.flightNumber)}</span>
+            <span class="mono b">${esc(f.flightNumber)} ${repMark(f)}</span>
             <span class="mono">${esc(store.routeLabel(f))}</span>
             <span class="mono">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           </button>`).join('')}</div>` : ''}

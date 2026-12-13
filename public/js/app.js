@@ -336,7 +336,7 @@ store.subscribe((type, detail) => {
   } else if (type === 'fleet') {
     if (['fleet', 'occ'].includes(currentView)) refreshCurrent();
   } else if (type === 'reports') {
-    if (currentView === 'occ') refreshCurrent();
+    if (['occ', 'calendar'].includes(currentView)) refreshCurrent();
   } else if (type === 'planning') {
     if (['occ', 'calendar'].includes(currentView)) refreshCurrent();
   } else if (type === 'notifications') {
