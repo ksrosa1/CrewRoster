@@ -765,8 +765,10 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .rep-mark { display: inline-flex; flex: none; line-height: 0; vertical-align: -2px; }
 .rep-mark.ok { color: var(--good); }
 .rep-mark.bad { color: var(--critical); }
-.flight-chip.has-rep, .week-block.has-rep { position: relative; padding-right: 20px; }
+.flight-chip.has-rep { position: relative; padding-right: 20px; }
+.week-block.has-rep { padding-right: 20px; } /* week blocks stay absolutely positioned */
 .flight-chip .rep-mark { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); }
 .week-block .rep-mark { position: absolute; right: 4px; top: 4px; }
 .flight-chip .rep-mark { top: 4px; transform: none; }
 .flight-chip .chip-route { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.wk-tat { z-index: 2; } /* a short turnaround label stays readable above the neighbouring flights */
