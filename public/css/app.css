@@ -754,3 +754,9 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .list-mark.ci { border-left-color: var(--accent); color: var(--accent); }
 .list-mark.tat.short { color: var(--warning); }
 .next-ci { margin-top: 4px; color: var(--muted); }
+/* week view: the header rows reserve the same scrollbar space as the scrolling grid, so the columns line up */
+.week-scroll { scrollbar-gutter: stable; }
+.week-head, .week-allday { overflow: hidden; scrollbar-gutter: stable; }
+.week-head, .week-allday { grid-template-columns: 56px repeat(7, minmax(0, 1fr)); }
+.week-cols { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.week-day { min-width: 0; overflow: hidden; white-space: nowrap; }
