@@ -136,6 +136,19 @@ function nextFlightNumber(fn) {
 
 /** Flight number prefix of an airline: its ICAO code, or the IATA code when no ICAO code is known. */
 const prefixOf = (a) => (a ? a.icao || a.iata : '');
+/** ATC callsigns start with the airline's ICAO code (DLH5AB, LOT281). */
+const callsignPrefix = (a) => (a?.icao || '');
+const callsignPlaceholder = (a) => `${callsignPrefix(a) || 'LOT'}5AB`;
+
+/** Puts the new airline's ICAO code on the callsign when it is empty or still carries the previous airline's code. */
+function swapCallsignPrefix(form, oldA, newA) {
+  const cs = form.callsign.value.trim().toUpperCase();
+  const oldC = callsignPrefix(oldA);
+  const newC = callsignPrefix(newA);
+  if (!cs) form.callsign.value = newC;
+  else if (oldC && cs.startsWith(oldC)) form.callsign.value = newC ? newC + cs.slice(oldC.length) : '';
+  form.callsign.placeholder = callsignPlaceholder(newA);
+}
 
 function airlineOptionsHtml(sel) {
   const { mine, other } = store.airlinesForRoster();
@@ -212,6 +225,7 @@ function bindAirlineFields(form) {
       form.flightNumber.value = prefixOf(a) + (/^\d/.test(rest) ? rest : '');
     }
     form.flightNumber.placeholder = `${prefixOf(a) || 'LOT'}123`;
+    swapCallsignPrefix(form, lastAirline, a);
     lastAirline = a;
     renderRegs();
   });
@@ -220,6 +234,7 @@ function bindAirlineFields(form) {
     const hit = store.matchAirline(form.flightNumber.value);
     if (hit && hit.iata !== form.airline.value) {
       form.airline.value = hit.iata;
+      swapCallsignPrefix(form, lastAirline, hit);
       lastAirline = hit;
       renderRegs();
     }
@@ -253,7 +268,7 @@ export function openFlightEditor(flight, opts = {}) {
       <label class="field"><span>Flight number</span>
         <input name="flightNumber" class="mono upper" placeholder="${esc((prefixOf(store.airline(initAirline)) || s.airlineIcao || 'LOT') + '123')}" value="${esc(base.flightNumber || (isNew ? prefixOf(store.airline(initAirline)) || s.airlineIcao || '' : ''))}" required></label>
       <label class="field"><span>ATC callsign <em>optional</em></span>
-        <input name="callsign" class="mono upper" placeholder="e.g. LOT5AB" value="${esc(base.callsign || '')}"></label>
+        <input name="callsign" class="mono upper" placeholder="${esc(callsignPlaceholder(store.airline(initAirline)))}" value="${esc(base.callsign || (isNew ? callsignPrefix(store.airline(initAirline)) : ''))}"></label>
       ${airportFieldHtml('origin', 'From', base.origin || (isNew ? homeAp : null))}
       ${airportFieldHtml('destination', 'To', base.destination)}
       <label class="field"><span>Departure date (${tzLabel()})</span>
@@ -361,7 +376,7 @@ export function openFlightEditor(flight, opts = {}) {
       ...(flight || {}),
       id: flight?.id || store.newId(),
       flightNumber: form.flightNumber.value.trim().toUpperCase(),
-      callsign: form.callsign.value.trim().toUpperCase(),
+      callsign: /^[A-Z]{3}$/.test(form.callsign.value.trim().toUpperCase()) ? '' : form.callsign.value.trim().toUpperCase(),
       origin: o,
       destination: d,
       schedOut,

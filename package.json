@@ -1,7 +1,7 @@
 {
   "name": "crew-roster-app",
   "productName": "CrewRoster",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Virtual pilot roster: calendar, route map, logbook statistics, SimBrief integration and cloud sync.",
   "author": "CrewRoster",
   "private": true,
