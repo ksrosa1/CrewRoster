@@ -443,6 +443,20 @@ function delayText(min) {
   return r > 0 ? `<span class="delta ${r > 15 ? 'late' : 'ok'}">+${fmtDur(r)} late</span>` : `<span class="delta ok">${fmtDur(-r)} early</span>`;
 }
 
+/** Check-in / turnaround / check-out of the flight's duty block. */
+function blockMetaHtml(f) {
+  const x = store.flightBlockIndex().get(f.id);
+  if (!x) return '';
+  const b = x.block;
+  const n = b.flights.length;
+  const prev = x.index > 0 ? b.turnarounds[x.index - 1] : null;
+  const next = x.index < n - 1 ? b.turnarounds[x.index] : null;
+  return `<div><span class="muted">Check-in</span><b class="mono">${fmtTime(b.checkIn)} <small class="muted">${tzLabel()}${x.index > 0 ? ` · ${esc(fmtDate(b.checkIn, { year: false, weekday: false }))}` : ''}</small></b></div>
+      <div><span class="muted">Check-out</span><b class="mono">${fmtTime(b.checkOut)} <small class="muted">${tzLabel()}</small></b></div>
+      <div><span class="muted">Duty block</span><b>${n === 1 ? '1 flight' : `flight ${x.index + 1} of ${n}`} · ${fmtDur(b.dutyMinutes)}</b></div>
+      <div><span class="muted">Turnaround</span><b class="mono">${prev == null && next == null ? '–' : [prev != null ? `before ${fmtDur(prev)}` : '', next != null ? `after ${fmtDur(next)}` : ''].filter(Boolean).join(' · ')}</b></div>`;
+}
+
 /** AOG / out-of-service badge and open-defect count of the flight's aircraft. */
 function aircraftFlags(f) {
   const ac = store.aircraftByReg(f.registration);
@@ -497,6 +511,7 @@ function detailsHtml(f) {
         <span id="ac-flags">${aircraftFlags(f)}</span>
         <button type="button" class="link-btn small" data-act="defect">Report defect…</button></div>
       <div><span class="muted">Departure</span><b>${esc(relativeFromNow(f.schedOut))}</b></div>
+      ${blockMetaHtml(f)}
       ${f.route ? `<div class="span-all"><span class="muted">Route</span><b class="mono route-text">${esc(f.route)}</b></div>` : ''}
     </div>
 

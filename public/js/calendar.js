@@ -128,10 +128,33 @@ function weekHtml() {
   const flights = store.flights().filter((f) => new Date(f.schedIn) > rangeStart && new Date(f.schedOut) < rangeEnd);
   const timedDuties = store.duties().filter((x) => !x.dateFrom && new Date(x.end) > rangeStart && new Date(x.start) < rangeEnd);
 
+  const blocks = store.flightBlocks().filter((b) => new Date(b.checkIn).getTime() < rangeEnd && new Date(b.checkOut).getTime() > rangeStart);
   const segment = (s0, e0, ds, de) => {
     const s = Math.max(ds, s0);
     const e = Math.min(de, e0);
     return { top: ((s - ds) / 3600000) * HOUR_PX, h: Math.max(22, ((e - s) / 3600000) * HOUR_PX - 2) };
+  };
+
+  // check-in before a block, turnaround between its flights, check-out after it
+  const blockMarks = (k, ds, de) => {
+    const mark = (cls, from, to, label) => {
+      const s0 = new Date(from).getTime();
+      const e0 = new Date(to).getTime();
+      const sV = Math.max(ds, s0);
+      const eV = Math.min(de, e0);
+      if (eV <= sV) return '';
+      const top = ((sV - ds) / 3600000) * HOUR_PX;
+      const h = ((eV - sV) / 3600000) * HOUR_PX;
+      return `<div class="wk-mark ${cls}" style="top:${top}px;height:${h}px"><span>${label}</span></div>`;
+    };
+    return blocks.map((b) => {
+      let out = mark('wk-ci', b.checkIn, b.flights[0].schedOut, `Check-in ${fmtTime(b.checkIn)}`);
+      b.turnarounds.forEach((t, i) => {
+        out += mark(`wk-tat${t < 30 ? ' short' : ''}`, b.flights[i].schedIn, b.flights[i + 1].schedOut, `TAT ${fmtDur(t)}`);
+      });
+      out += mark('wk-co', b.flights.at(-1).schedIn, b.checkOut, `Check-out ${fmtTime(b.checkOut)}`);
+      return out;
+    }).join('');
   };
 
   const cols = days.map((k) => {
@@ -144,7 +167,7 @@ function weekHtml() {
             <b>${esc(x.code)}</b><span class="mono">${fmtTime(x.start)}–${fmtTime(x.end)}</span>${x.location ? `<span class="mono">${esc(x.location)}</span>` : ''}
           </button>`;
       }).join('');
-    const blocks = flights
+    const flightBlocksHtml = flights
       .filter((f) => new Date(f.schedOut).getTime() < de && new Date(f.schedIn).getTime() > ds)
       .map((f) => {
         const { top, h } = segment(new Date(f.schedOut).getTime(), new Date(f.schedIn).getTime(), ds, de);
@@ -158,7 +181,7 @@ function weekHtml() {
           </button>`;
       }).join('');
     const allDay = store.dutiesOnDay(k).find((x) => x.dateFrom);
-    return `<div class="week-col ${k === today ? 'today' : ''} ${allDay ? 'dayoff dayoff-' + esc(allDay.code) : ''}" data-day="${k}">${dutyBlocks}${blocks}</div>`;
+    return `<div class="week-col ${k === today ? 'today' : ''} ${allDay ? 'dayoff dayoff-' + esc(allDay.code) : ''}" data-day="${k}">${blockMarks(k, ds, de)}${dutyBlocks}${flightBlocksHtml}</div>`;
   }).join('');
 
   let nowLine = '';
@@ -192,6 +215,24 @@ function weekHtml() {
 // ---------------------------------------------------------------- list
 
 function listHtml(byDay) {
+  const bi = store.flightBlockIndex();
+  const before = (f) => {
+    const x = bi.get(f.id);
+    if (!x) return '';
+    if (x.index === 0) {
+      return `<div class="list-mark ci"><span class="mono">${fmtTime(x.block.checkIn)}</span><span>Check-in</span>
+        <span class="muted small">${esc(f.origin?.icao || '')} · 1:00 before STD${x.block.flights.length > 1 ? ` · block of ${x.block.flights.length} flights` : ''}</span></div>`;
+    }
+    const t = x.block.turnarounds[x.index - 1];
+    return `<div class="list-mark tat${t < 30 ? ' short' : ''}"><span class="mono">${fmtDur(t)}</span><span>Turnaround</span>
+      <span class="muted small">${esc(f.origin?.icao || '')}</span></div>`;
+  };
+  const after = (f) => {
+    const x = bi.get(f.id);
+    if (!x || x.index !== x.block.flights.length - 1) return '';
+    return `<div class="list-mark co"><span class="mono">${fmtTime(x.block.checkOut)}</span><span>Check-out</span>
+      <span class="muted small">${esc(f.destination?.icao || '')} · 0:15 after STA · duty ${fmtDur(x.block.dutyMinutes)}</span></div>`;
+  };
   const ms = monthStartKey(ui.cursor);
   const me = addMonths(ms, 1);
   const keySet = new Set([...byDay.keys()].filter((k) => k >= ms && k < me));
@@ -214,7 +255,7 @@ function listHtml(byDay) {
         </button>`).join('')}
         ${(byDay.get(k) || []).map((f) => {
           const st = store.flightStatus(f);
-          return `<button class="list-row st-${st}" data-flight="${esc(f.id)}">
+          return `${before(f)}<button class="list-row st-${st}" data-flight="${esc(f.id)}">
           <span class="mono b">${esc(f.flightNumber)}</span>
           <span class="mono">${esc(f.origin?.icao)} → ${esc(f.destination?.icao)}</span>
           <span class="mono">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
@@ -222,7 +263,7 @@ function listHtml(byDay) {
           <span class="mono">${f.actualOff ? `${fmtTime(f.actualOff)}–${f.actualOn ? fmtTime(f.actualOn) : '…'}` : '<span class="muted">–</span>'}</span>
           <span class="mono">${fmtDur(store.blockMinutes(f))}</span>
           ${statusBadge(st)}
-        </button>`;
+        </button>${after(f)}`;
         }).join('')}
       </div>
     </div>`).join('')}</div>`;
@@ -274,6 +315,7 @@ function sidebarHtml() {
             <span class="mono">${esc(next.aircraftType || '')}</span>
           </div>
           <div class="next-time"><b class="mono">${fmtTime(next.schedOut)}–${fmtTime(next.schedIn)}</b> <span class="muted">${tzLabel()} · ${esc(fmtDate(next.schedOut, { year: false }))}</span></div>
+          ${(() => { const x = store.flightBlockIndex().get(next.id); return x ? `<div class="next-ci small">${x.index === 0 ? `Check-in <b class="mono">${fmtTime(x.block.checkIn)}</b>` : `Turnaround <b class="mono">${fmtDur(x.block.turnarounds[x.index - 1])}</b>`} · check-out <b class="mono">${fmtTime(x.block.checkOut)}</b></div>` : ''; })()}
           <div class="countdown">${esc(relativeFromNow(next.schedOut))}</div>
         </button>
         <div class="btn-row">

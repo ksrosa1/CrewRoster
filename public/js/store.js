@@ -837,3 +837,44 @@ export async function reviewReport(rep, decision, comment = '') {
     }),
   ]);
 }
+
+// ---------------------------------------------------------------- flight duty blocks
+// A block is a series of flights with less than 1:30 between STA and the next STD.
+// The crew checks in 1:00 before the first STD and checks out 0:15 after the last STA.
+
+export const BLOCK_GAP_MIN = 90;
+export const CHECKIN_MIN = 60;
+export const CHECKOUT_MIN = 15;
+
+const isoPlus = (iso, min) => new Date(new Date(iso).getTime() + min * 60000).toISOString();
+
+/** Blocks of the open roster: [{ id, flights, checkIn, checkOut, turnarounds: [minutes between flight i and i+1] }]. */
+export function flightBlocks(list = flights()) {
+  const fl = list.filter((f) => !f.cancelled && f.schedOut && f.schedIn)
+    .sort((a, b) => new Date(a.schedOut) - new Date(b.schedOut));
+  const blocks = [];
+  let cur = null;
+  for (const f of fl) {
+    const gap = cur ? (new Date(f.schedOut) - new Date(cur.flights.at(-1).schedIn)) / 60000 : Infinity;
+    if (cur && gap < BLOCK_GAP_MIN) {
+      cur.turnarounds.push(Math.round(gap));
+      cur.flights.push(f);
+    } else {
+      cur = { id: f.id, flights: [f], turnarounds: [] };
+      blocks.push(cur);
+    }
+  }
+  for (const b of blocks) {
+    b.checkIn = isoPlus(b.flights[0].schedOut, -CHECKIN_MIN);
+    b.checkOut = isoPlus(b.flights.at(-1).schedIn, CHECKOUT_MIN);
+    b.dutyMinutes = Math.round((new Date(b.checkOut) - new Date(b.checkIn)) / 60000);
+  }
+  return blocks;
+}
+
+/** Map flight id → { block, index } for quick lookups while rendering. */
+export function flightBlockIndex(blocks = flightBlocks()) {
+  const m = new Map();
+  for (const b of blocks) b.flights.forEach((f, i) => m.set(f.id, { block: b, index: i }));
+  return m;
+}
