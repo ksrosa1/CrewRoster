@@ -145,6 +145,7 @@ function weekHtml() {
   const flights = store.flights().filter((f) => new Date(f.schedIn) > rangeStart && new Date(f.schedOut) < rangeEnd);
   const timedDuties = store.duties().filter((x) => !x.dateFrom && new Date(x.end) > rangeStart && new Date(x.start) < rangeEnd);
 
+  const blockIdx = store.flightBlockIndex();
   const blocks = store.flightBlocks().filter((b) => new Date(b.checkIn).getTime() < rangeEnd && new Date(b.checkOut).getTime() > rangeStart);
   const segment = (s0, e0, ds, de) => {
     const s = Math.max(ds, s0);
@@ -154,7 +155,7 @@ function weekHtml() {
 
   // check-in before a block, turnaround between its flights, check-out after it
   const blockMarks = (k, ds, de) => {
-    const mark = (cls, from, to, label) => {
+    const mark = (cls, from, to, label, b, handle = false) => {
       const s0 = new Date(from).getTime();
       const e0 = new Date(to).getTime();
       const sV = Math.max(ds, s0);
@@ -162,14 +163,14 @@ function weekHtml() {
       if (eV <= sV) return '';
       const top = ((sV - ds) / 3600000) * HOUR_PX;
       const h = ((eV - sV) / 3600000) * HOUR_PX;
-      return `<div class="wk-mark ${cls}" style="top:${top}px;height:${h}px"><span>${label}</span></div>`;
+      return `<div class="wk-mark ${cls}${handle ? ' blk-handle' : ''}" data-blk="${esc(b.id)}" style="top:${top}px;height:${h}px"${handle ? ` title="Drag to move the whole duty block (${b.flights.length} flight${b.flights.length > 1 ? 's' : ''})"` : ''}><span>${label}</span></div>`;
     };
     return blocks.map((b) => {
-      let out = mark('wk-ci', b.checkIn, b.flights[0].schedOut, `Check-in ${fmtTime(b.checkIn)}`);
+      let out = mark('wk-ci', b.checkIn, b.flights[0].schedOut, `Check-in ${fmtTime(b.checkIn)}`, b, canMoveBlock(b));
       b.turnarounds.forEach((t, i) => {
-        out += mark(`wk-tat${t < 30 ? ' short' : ''}`, b.flights[i].schedIn, b.flights[i + 1].schedOut, `TAT ${fmtDur(t)}`);
+        out += mark(`wk-tat${t < 30 ? ' short' : ''}`, b.flights[i].schedIn, b.flights[i + 1].schedOut, `TAT ${fmtDur(t)}`, b);
       });
-      out += mark('wk-co', b.flights.at(-1).schedIn, b.checkOut, `Check-out ${fmtTime(b.checkOut)}`);
+      out += mark('wk-co', b.flights.at(-1).schedIn, b.checkOut, `Check-out ${fmtTime(b.checkOut)}`, b);
       return out;
     }).join('');
   };
@@ -191,7 +192,9 @@ function weekHtml() {
         const st = store.flightStatus(f);
         const cont = new Date(f.schedOut).getTime() < ds;
         const mv = canMoveFlight(f);
-        return `<button class="week-block st-${st}${mv ? ' movable' : ''}${repStatus(f) ? ' has-rep' : ''}" data-flight="${esc(f.id)}" style="top:${top}px;height:${h}px"${mv ? ' title="Drag to move"' : ''}>
+        const blk = blockIdx.get(f.id)?.block;
+        const blkMv = blk && blk.flights.length > 1 && canMoveBlock(blk);
+        return `<button class="week-block st-${st}${mv ? ' movable' : ''}${repStatus(f) ? ' has-rep' : ''}" data-flight="${esc(f.id)}"${blk ? ` data-blk="${esc(blk.id)}"` : ''} style="top:${top}px;height:${h}px"${mv ? ` title="Drag to move${blkMv ? ' · Shift+drag to move the whole duty block' : ''}"` : ''}>
             <b class="mono">${esc(f.origin?.icao)}–${esc(f.destination?.icao)}</b>
             ${repMark(f)}<span>${esc(f.flightNumber)}${cont ? ' (cont.)' : ''}</span>
             <span class="mono muted wk-time">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
@@ -441,6 +444,11 @@ function canMoveFlight(f) {
   return st !== 'completed' && st !== 'enroute';
 }
 
+/** A duty block can move as a whole while none of its flights has been flown. */
+function canMoveBlock(b) {
+  return !!b && b.flights.every(canMoveFlight);
+}
+
 function moveDelta(m) {
   const dayShift = dayRange(m.cols[m.idx].dataset.day)[0].getTime() - dayRange(m.srcDay)[0].getTime();
   return dayShift + m.minutes * 60000;
@@ -449,16 +457,26 @@ const shiftIso = (iso, ms) => new Date(new Date(iso).getTime() + ms).toISOString
 
 function startMove(e) {
   if (ui.mode !== 'week' || e.button !== 0 || e.pointerType === 'touch') return;
-  const b = e.target.closest('.week-block.movable');
+  const handle = e.target.closest('.wk-mark.blk-handle');
+  const b = handle || e.target.closest('.week-block.movable');
   if (!b) return;
-  const f = store.getFlight(b.dataset.flight);
-  if (!canMoveFlight(f)) return;
+  const f = handle ? null : store.getFlight(b.dataset.flight);
+  if (!handle && !canMoveFlight(f)) return;
+  // the whole duty block: its check-in frame, or any of its flights with Shift held
+  let block = null;
+  if (handle || e.shiftKey) {
+    const id = b.dataset.blk;
+    block = id ? store.flightBlocks().find((x) => x.id === id) : null;
+    if (block && (!canMoveBlock(block) || (!handle && block.flights.length < 2))) block = null;
+    if (handle && !block) return;
+  }
   e.preventDefault(); // no text selection while dragging
   const scroller = $('.week-scroll', root);
   const cols = $$('.week-col', root);
   const col = b.closest('.week-col');
   move = {
-    f, b, cols, scroller, srcDay: col.dataset.day, idx: cols.indexOf(col), srcIdx: cols.indexOf(col),
+    f, b, block, group: block ? $$(`[data-blk="${CSS.escape(block.id)}"]`, root) : [b],
+    cols, scroller, srcDay: col.dataset.day, idx: cols.indexOf(col), srcIdx: cols.indexOf(col),
     x0: e.clientX, y0: e.clientY, scroll0: scroller.scrollTop, top0: parseFloat(b.style.top) || 0, minutes: 0, started: false,
   };
 }
@@ -469,7 +487,7 @@ function dragMove(e) {
   if (!m.started) {
     if (Math.hypot(e.clientX - m.x0, e.clientY - m.y0) < 5) return;
     m.started = true;
-    m.b.classList.add('dragging');
+    m.group.forEach((x) => x.classList.add('dragging'));
     document.body.classList.add('cal-dragging');
   }
   e.preventDefault();
@@ -481,12 +499,33 @@ function dragMove(e) {
   else if (e.clientY > sr.bottom - 28) m.scroller.scrollTop += 14;
   const dy = e.clientY - m.y0 + (m.scroller.scrollTop - m.scroll0);
   m.minutes = Math.round((dy / HOUR_PX) * 60 / SNAP_MIN) * SNAP_MIN;
+  if (m.block) { dragBlockPreview(m); return; }
   if (m.b.parentElement !== m.cols[m.idx]) m.cols[m.idx].appendChild(m.b);
   m.b.style.top = `${m.top0 + (m.minutes / 60) * HOUR_PX}px`;
   const d = moveDelta(m);
   const out = shiftIso(m.f.schedOut, d);
   const t = $('.wk-time', m.b);
   if (t) t.textContent = `${fmtTime(out)}–${fmtTime(shiftIso(m.f.schedIn, d))}${m.idx !== m.srcIdx ? ' · ' + fmtDate(out, { year: false }) : ''}`;
+}
+
+/** Shift every piece of the block (flights, check-in, turnarounds, check-out) by the same offset. */
+function dragBlockPreview(m) {
+  const dx = m.cols[m.idx].getBoundingClientRect().left - m.cols[m.srcIdx].getBoundingClientRect().left;
+  const dy = (m.minutes / 60) * HOUR_PX;
+  m.group.forEach((x) => { x.style.transform = `translate(${dx}px, ${dy}px)`; });
+  const d = moveDelta(m);
+  const day = m.idx !== m.srcIdx;
+  const relabel = (cls, text, iso) => m.group.filter((x) => x.classList.contains(cls)).forEach((x) => {
+    const sp = $('span', x);
+    if (sp) sp.textContent = `${text} ${fmtTime(iso)}${day ? ' · ' + fmtDate(iso, { year: false }) : ''}`;
+  });
+  relabel('wk-ci', 'Check-in', shiftIso(m.block.checkIn, d));
+  relabel('wk-co', 'Check-out', shiftIso(m.block.checkOut, d));
+  m.group.filter((x) => x.dataset.flight).forEach((x) => {
+    const fl = store.getFlight(x.dataset.flight);
+    const t = $('.wk-time', x);
+    if (fl && t) t.textContent = `${fmtTime(shiftIso(fl.schedOut, d))}–${fmtTime(shiftIso(fl.schedIn, d))}`;
+  });
 }
 
 function endMove() {
@@ -498,6 +537,16 @@ function endMove() {
   setTimeout(() => { suppressClick = false; }, 0);
   const d = moveDelta(m);
   if (!d) { render(root); return; }
+  if (m.block) {
+    const before = m.block.flights.map((x) => structuredClone(store.getFlight(x.id) || x));
+    const after = before.map((x) => ({ ...structuredClone(x), schedOut: shiftIso(x.schedOut, d), schedIn: shiftIso(x.schedIn, d) }));
+    store.updateFlights(after);
+    render(root);
+    const n = after.length;
+    toast(`Duty block (${n} flight${n > 1 ? 's' : ''}) moved · check-in ${fmtDate(shiftIso(m.block.checkIn, d), { year: false })} ${fmtTime(shiftIso(m.block.checkIn, d))} ${tzLabel()}`,
+      'success', 7000, { label: 'Undo', onClick: () => store.updateFlights(before) });
+    return;
+  }
   const before = structuredClone(m.f);
   const after = { ...structuredClone(m.f), schedOut: shiftIso(m.f.schedOut, d), schedIn: shiftIso(m.f.schedIn, d) };
   store.saveFlight(after);

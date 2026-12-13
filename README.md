@@ -31,7 +31,7 @@ both use the same accounts and the same data, synced through the cloud (Firebase
   pilot cannot see until OCC publishes the month (each pilot is notified).
 - **Duty blocks**: flights less than 1:30 apart (STA to next STD) form a block. The calendar (week and list views),
   the flight window and the next-flight card show **check-in** 1:00 before the first STD, the **turnaround** time between
-  the flights of a block and **check-out** 0:15 after the last STA. Flights can be moved by dragging them in the week view.
+  the flights of a block and **check-out** 0:15 after the last STA. Flights can be moved by dragging them in the week view; drag a block's check-in frame (or Shift+drag one of its flights) to move the whole block.
 - **Network**: every flight is flown on `VATSIM` or `OFFLINE` (default in the pilot profile); shown in the logbook, CSV and Summary.
 - **Route map** on OpenStreetMap or Protomaps, **Summary** with statistics and logbook, **SimBrief** OFP import.
 

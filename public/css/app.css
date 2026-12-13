@@ -772,3 +772,8 @@ body.cal-dragging, body.cal-dragging * { cursor: grabbing !important; user-selec
 .flight-chip .rep-mark { top: 4px; transform: none; }
 .flight-chip .chip-route { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .wk-tat { z-index: 2; } /* a short turnaround label stays readable above the neighbouring flights */
+/* week view: drag a whole duty block by its check-in frame (or Shift+drag a flight) */
+.wk-mark.blk-handle { pointer-events: auto; cursor: grab; }
+.wk-mark.blk-handle:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: var(--accent); }
+.wk-mark.dragging { z-index: 6; }
+.wk-ci.dragging { background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: var(--accent); }

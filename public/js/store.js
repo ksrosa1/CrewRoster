@@ -442,6 +442,20 @@ export function saveFlights(list) {
   });
 }
 
+/** Replace several existing flights in one change (e.g. a whole duty block moved at once). */
+export function updateFlights(list) {
+  update((d) => {
+    const now = new Date().toISOString();
+    for (const f of list) {
+      const i = d.flights.findIndex((x) => x.id === f.id);
+      if (i < 0) continue;
+      f.updatedAt = now;
+      f.updatedBy = state.user?.username || '';
+      d.flights[i] = f;
+    }
+  });
+}
+
 export function deleteFlight(id) {
   update((d) => { d.flights = d.flights.filter((f) => f.id !== id); });
 }
