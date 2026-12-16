@@ -52,6 +52,7 @@ const state = {
   notifications: [],
   reports: new Map(), // flight reports of the open roster, by flight id
   pendingReports: [], // staff: reports waiting for review (all rosters)
+  acars: [], // ACARS messages: pilots see their own, OCC/admins all
   loaded: new Set(), // which shared lists arrived at least once
   listeners: new Set(),
   unsubRoster: [],
@@ -137,6 +138,12 @@ export function startUserSession(uid, profile) {
   };
   if (isStaff()) state.unsubUser.push(cloud.watchWhere(['notifications'], 'toRole', 'staff', onNotes, (e) => console.warn('notifications listener', e)));
   else state.unsubUser.push(cloud.watchWhere(['notifications'], 'toRoster', ownRosterId(), onNotes, (e) => console.warn('notifications listener', e)));
+  const onAcars = (changes, snap) => {
+    state.acars = snap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (a.at || 0) - (b.at || 0));
+    emit('acars');
+  };
+  if (isStaff()) state.unsubUser.push(cloud.watchCollection(['acars'], onAcars, (e) => console.warn('acars listener', e)));
+  else state.unsubUser.push(cloud.watchWhere(['acars'], 'rosterId', ownRosterId(), onAcars, (e) => console.warn('acars listener', e)));
   if (isStaff()) {
     state.unsubUser.push(cloud.watchWhere(['reports'], 'status', 'submitted', (changes, snap) => {
       state.pendingReports = snap.docs.map((d) => ({ ...d.data(), id: d.id })).sort((a, b) => (a.submittedAt || 0) - (b.submittedAt || 0));
@@ -168,6 +175,7 @@ export function endSession() {
   state.planning = {};
   state.notifications = [];
   state.pendingReports = [];
+  state.acars = [];
   state.loaded = new Set();
   migrated = false;
 }
@@ -513,9 +521,23 @@ function nextKey(k) {
   return d.toISOString().slice(0, 10);
 }
 
+/** Deadhead crew (DHC): the crew travels as passengers – nothing to log or report. */
+export function isDeadhead(f) { return !!f?.deadhead; }
+
+/** Where the flight actually ended: the diversion airport, or the planned destination. */
+export function arrivalAirport(f) { return f?.diversion?.airport?.icao ? f.diversion.airport : f?.destination; }
+
+export const DIVERSION_REASONS = ['Weather', 'Technical', 'Medical', 'Fuel', 'ATC / airport closed', 'Security', 'Other'];
+
 /** scheduled | enroute | completed | cancelled | overdue */
 export function flightStatus(f, now = Date.now()) {
   if (f.cancelled) return 'cancelled';
+  if (f.deadhead) {
+    // positioning flights complete on schedule – there are no times to log
+    if (f.schedIn && new Date(f.schedIn).getTime() < now) return 'completed';
+    if (f.schedOut && new Date(f.schedOut).getTime() < now) return 'enroute';
+    return 'scheduled';
+  }
   if (f.actualIn || f.actualOn) return 'completed';
   if (f.actualOut || f.actualOff) return 'enroute';
   if (f.schedIn && new Date(f.schedIn).getTime() < now) return 'overdue';
@@ -541,12 +563,13 @@ export function schedBlockMinutes(f) {
 }
 
 export function distanceNm(f) {
+  if (f.diversion?.airport?.icao) return gcDistanceNm(f.origin, f.diversion.airport);
   if (f.distanceNm) return f.distanceNm;
   return gcDistanceNm(f.origin, f.destination);
 }
 
 export function routeLabel(f) {
-  return `${f.origin?.icao || '????'} → ${f.destination?.icao || '????'}`;
+  return `${f.origin?.icao || '????'} → ${f.destination?.icao || '????'}${f.diversion?.airport?.icao ? ` (diverted to ${f.diversion.airport.icao})` : ''}`;
 }
 
 // ---------------------------------------------------------------- airlines & fleet database
@@ -769,6 +792,19 @@ function flushScheduleNotice(rid) {
 }
 window.addEventListener('beforeunload', () => { for (const rid of [...pendingNotices.keys()]) flushScheduleNotice(rid); });
 
+/** The pilot reported (or changed) a diversion: OCC is told. */
+export function notifyDiversion(f) {
+  const d = f.diversion;
+  if (!d?.airport?.icao || !state.user) return;
+  const who = rosterPilotName() || me();
+  send([noteOp({
+    toRole: 'staff', type: 'diversion',
+    title: `Diversion: ${f.flightNumber || 'Flight'} ${f.origin?.icao || ''}–${f.destination?.icao || ''} diverted to ${d.airport.icao}`,
+    body: `${d.reason || 'Reason not given'}${d.note ? ' – ' + d.note : ''} · ${who} · ${fmtUtc(f.schedOut, false)}`,
+    link: { view: 'flight', rosterId: state.rosterId, flightId: f.id },
+  })]);
+}
+
 // ---------------------------------------------------------------- monthly planning (OCC)
 
 /** '' (normal, live), 'planning' (OCC prepares it; new items are drafts) or 'published'. */
@@ -850,6 +886,62 @@ export async function reviewReport(rep, decision, comment = '') {
       link: { view: 'flight', rosterId: rep.rosterId, flightId: rep.flightId },
     }),
   ]);
+}
+
+// ---------------------------------------------------------------- ACARS (OCC ⇄ pilot text messages)
+// acars/{id}: { rosterId, dir: 'up' (OCC → pilot) | 'down' (pilot → OCC), text, priority: 'normal'|'urgent',
+//   flightId, flightNumber, by, byName, at, read/readAt (uplink, set by the pilot), response/responseAt
+//   (WILCO / ROGER / UNABLE, uplink), readBy (downlink, per OCC user), respReadBy (OCC saw the response) }
+
+export const ACARS_RESPONSES = ['WILCO', 'ROGER', 'UNABLE'];
+export const ACARS_MAX = 500;
+
+export function acarsMessages(rid = null) {
+  return rid ? state.acars.filter((x) => x.rosterId === rid) : state.acars;
+}
+
+/** Unread for the signed-in user: uplinks for the pilot; downlinks and fresh responses for OCC. */
+export function acarsUnread(x) {
+  if (!state.user) return false;
+  if (isStaff()) {
+    if (x.dir === 'down') return !x.readBy?.[state.user.uid];
+    return !!x.response && !x.respReadBy?.[state.user.uid];
+  }
+  return x.dir === 'up' && !x.read;
+}
+export function acarsUnreadCount(rid = null) { return acarsMessages(rid).filter(acarsUnread).length; }
+
+export async function sendAcars({ rosterId: rid, text, flight = null, priority = 'normal' }) {
+  const t = String(text || '').trim().slice(0, ACARS_MAX);
+  if (!t) throw new Error('Type a message first.');
+  const staff = isStaff();
+  const target = staff ? rid : ownRosterId();
+  if (!target) throw new Error('Choose a pilot first.');
+  const data = {
+    rosterId: target, dir: staff ? 'up' : 'down', text: t, priority: staff && priority === 'urgent' ? 'urgent' : 'normal',
+    flightId: flight?.id || '', flightNumber: flight?.flightNumber || '',
+    by: state.user.uid, byName: staff ? me() : (rosterPilotName() || me()), at: nowMs(),
+  };
+  if (staff) Object.assign(data, { read: false, readAt: 0, response: '', responseAt: 0, respReadBy: {} });
+  else data.readBy = {};
+  await cloud.commit([{ type: 'set', path: ['acars', newId()], data }]);
+}
+
+/** Pilot answers an uplink (WILCO / ROGER / UNABLE). */
+export async function respondAcars(msg, response) {
+  if (!ACARS_RESPONSES.includes(response) || msg.dir !== 'up' || msg.response) return;
+  await cloud.commit([{ type: 'update', path: ['acars', msg.id], data: { response, responseAt: nowMs(), read: true, readAt: msg.readAt || nowMs() } }]);
+}
+
+/** Marks the given messages read for the signed-in user. */
+export function markAcarsRead(list) {
+  const uid = state.user?.uid;
+  const ops = list.filter(acarsUnread).map((x) => {
+    if (!isStaff()) return { type: 'update', path: ['acars', x.id], data: { read: true, readAt: nowMs() } };
+    if (x.dir === 'down') return { type: 'update', path: ['acars', x.id], data: { [`readBy.${uid}`]: true } };
+    return { type: 'update', path: ['acars', x.id], data: { [`respReadBy.${uid}`]: true } };
+  });
+  send(ops);
 }
 
 // ---------------------------------------------------------------- flight duty blocks

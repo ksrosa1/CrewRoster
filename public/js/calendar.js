@@ -6,7 +6,7 @@ import {
   todayKey, dayKey, addDaysKey, keyToUTC, utcToKey, dowOfKey, dayRange, fmtTime, fmtKey, fmtDur, fmtDate,
   MONTHS_LONG, DAYS, tzLabel, relativeFromNow,
 } from './time.js';
-import { openFlightEditor, openFlightDetails } from './flightEditor.js';
+import { openFlightEditor, openFlightDetails, flightTagsHtml } from './flightEditor.js';
 import { dispatchUrl } from './simbrief.js';
 import {
   DUTY_TYPES, DUTY_CODES, dutyChipHtml, dutyBadge, dutyText, openDutyEditor, quickAddDuty, clearDuties, dutyCounts,
@@ -86,10 +86,10 @@ function repMark(f) {
 function chip(f, { showTime = true } = {}) {
   const st = store.flightStatus(f);
   const rep = repStatus(f);
-  return `<button class="flight-chip st-${st}${rep ? ' has-rep' : ''}" data-flight="${esc(f.id)}" title="${esc(`${f.flightNumber} ${store.routeLabel(f)} · ${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)} ${tzLabel()}${rep ? ` · report ${rep}` : ''}`)}">${repMark(f)}
+  return `<button class="flight-chip st-${st}${rep ? ' has-rep' : ''}${f.deadhead ? ' is-dhc' : ''}" data-flight="${esc(f.id)}" title="${esc(`${f.flightNumber} ${store.routeLabel(f)} · ${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)} ${tzLabel()}${rep ? ` · report ${rep}` : ''}`)}">${repMark(f)}
       ${showTime ? `<span class="chip-time mono">${fmtTime(f.schedOut)}</span>` : ''}
-      <span class="chip-route mono">${esc(f.origin?.icao || '')}–${esc(f.destination?.icao || '')}</span>
-      <span class="chip-flt">${esc(f.flightNumber || '')}</span>
+      <span class="chip-route mono">${esc(f.origin?.icao || '')}–${esc(store.arrivalAirport(f)?.icao || '')}</span>
+      <span class="chip-flt">${esc(f.flightNumber || '')}${flightTagsHtml(f)}</span>
     </button>`;
 }
 
@@ -194,9 +194,9 @@ function weekHtml() {
         const mv = canMoveFlight(f);
         const blk = blockIdx.get(f.id)?.block;
         const blkMv = blk && blk.flights.length > 1 && canMoveBlock(blk);
-        return `<button class="week-block st-${st}${mv ? ' movable' : ''}${repStatus(f) ? ' has-rep' : ''}" data-flight="${esc(f.id)}"${blk ? ` data-blk="${esc(blk.id)}"` : ''} style="top:${top}px;height:${h}px"${mv ? ` title="Drag to move${blkMv ? ' · Shift+drag to move the whole duty block' : ''}"` : ''}>
-            <b class="mono">${esc(f.origin?.icao)}–${esc(f.destination?.icao)}</b>
-            ${repMark(f)}<span>${esc(f.flightNumber)}${cont ? ' (cont.)' : ''}</span>
+        return `<button class="week-block st-${st}${mv ? ' movable' : ''}${repStatus(f) ? ' has-rep' : ''}${f.deadhead ? ' is-dhc' : ''}" data-flight="${esc(f.id)}"${blk ? ` data-blk="${esc(blk.id)}"` : ''} style="top:${top}px;height:${h}px"${mv ? ` title="Drag to move${blkMv ? ' · Shift+drag to move the whole duty block' : ''}"` : ''}>
+            <b class="mono">${esc(f.origin?.icao)}–${esc(store.arrivalAirport(f)?.icao)}</b>
+            ${repMark(f)}<span>${esc(f.flightNumber)}${cont ? ' (cont.)' : ''} ${flightTagsHtml(f)}</span>
             <span class="mono muted wk-time">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           </button>`;
       }).join('');
@@ -275,9 +275,9 @@ function listHtml(byDay) {
         </button>`).join('')}
         ${(byDay.get(k) || []).map((f) => {
           const st = store.flightStatus(f);
-          return `${before(f)}<button class="list-row st-${st}" data-flight="${esc(f.id)}">
-          <span class="mono b">${esc(f.flightNumber)} ${repMark(f)}</span>
-          <span class="mono">${esc(f.origin?.icao)} → ${esc(f.destination?.icao)}</span>
+          return `${before(f)}<button class="list-row st-${st}${f.deadhead ? ' is-dhc' : ''}" data-flight="${esc(f.id)}">
+          <span class="mono b">${esc(f.flightNumber)} ${repMark(f)}${flightTagsHtml(f)}</span>
+          <span class="mono">${esc(f.origin?.icao)} → ${esc(store.arrivalAirport(f)?.icao)}${f.diversion?.airport?.icao ? ` <s class="muted">${esc(f.destination?.icao)}</s>` : ''}</span>
           <span class="mono">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           <span class="mono muted">${esc(f.aircraftType || '')}</span>
           <span class="mono">${f.actualOff ? `${fmtTime(f.actualOff)}–${f.actualOn ? fmtTime(f.actualOn) : '…'}` : '<span class="muted">–</span>'}</span>
@@ -308,7 +308,7 @@ function sidebarHtml() {
     from = monthStartKey(ui.cursor); to = addMonths(from, 1);
     label = MONTHS_LONG[keyToUTC(from).getUTCMonth()];
   }
-  const inPeriod = all.filter((f) => { const k = dayKey(f.schedOut); return k >= from && k < to; });
+  const inPeriod = all.filter((f) => { const k = dayKey(f.schedOut); return !f.deadhead && k >= from && k < to; }); // DHC sectors are not flights flown
   const done = inPeriod.filter((f) => store.flightStatus(f) === 'completed');
   const planned = inPeriod.filter((f) => !f.cancelled);
   const plannedMin = planned.reduce((s, f) => s + (store.schedBlockMinutes(f) || 0), 0);
@@ -671,7 +671,7 @@ function openDayPanel(keys, { onClose } = {}) {
           </button>`).join('')}</div>` : ''}
         ${flights.length ? `<div class="day-list">${flights.map((f) => `
           <button class="list-row compact st-${store.flightStatus(f)}" data-flight="${esc(f.id)}">
-            <span class="mono b">${esc(f.flightNumber)} ${repMark(f)}</span>
+            <span class="mono b">${esc(f.flightNumber)} ${repMark(f)}${flightTagsHtml(f)}</span>
             <span class="mono">${esc(store.routeLabel(f))}</span>
             <span class="mono">${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)}</span>
           </button>`).join('')}</div>` : ''}

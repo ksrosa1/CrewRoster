@@ -90,7 +90,7 @@ function monthlyChart() {
   const months = Array.from({ length: 12 }, (_, i) => addMonths(t, i - 11));
   const vals = months.map((ms) => {
     const me = addMonths(ms, 1);
-    const fl = store.flights().filter((f) => store.flightStatus(f) === 'completed' && dayKey(f.schedOut) >= ms && dayKey(f.schedOut) < me);
+    const fl = store.flights().filter((f) => !f.deadhead && store.flightStatus(f) === 'completed' && dayKey(f.schedOut) >= ms && dayKey(f.schedOut) < me);
     return { ms, min: fl.reduce((s, f) => s + (store.blockMinutes(f) || 0), 0), n: fl.length };
   });
   const W = 640, H = 220, padL = 36, padB = 26, padT = 10;
@@ -210,7 +210,7 @@ function networkRows(done) {
 function airportRows(done) {
   const m = new Map();
   for (const f of done) {
-    for (const ap of [f.origin, f.destination]) {
+    for (const ap of [f.origin, store.arrivalAirport(f)]) {
       if (!ap?.icao) continue;
       const r = m.get(ap.icao) || { n: 0, name: ap.name || '' };
       r.n++;
@@ -231,7 +231,7 @@ function logbookHtml(done) {
       <td class="mono b">${esc(f.flightNumber)}</td>
       <td class="mono">${esc(store.flightAirline(f)?.iata || f.airline || '')}</td>
       <td class="mono">${esc(f.origin?.icao)}</td>
-      <td class="mono">${esc(f.destination?.icao)}</td>
+      <td class="mono">${esc(store.arrivalAirport(f)?.icao)}${f.diversion?.airport?.icao ? ` <span class="ftag div" title="Diverted – planned ${esc(f.destination?.icao)}">DIV</span>` : ''}</td>
       <td class="mono">${esc(f.aircraftType || '')}</td>
       <td class="mono">${esc(f.registration || '')}</td>
       <td class="mono">${f.actualOut ? fmtTime(f.actualOut) : '–'}</td>
@@ -258,11 +258,11 @@ function logbookHtml(done) {
 }
 
 export function logbookCsv(list) {
-  const head = ['Date', 'Flight', 'Airline', 'Network', 'Callsign', 'From', 'To', 'Aircraft', 'Registration', 'STD', 'STA', 'Out', 'Off', 'On', 'In', 'Block', 'Air', 'Distance nm', 'Landing rate fpm', 'Fuel used', 'Departure delay min', 'Delay codes', 'Status', 'Remarks'];
+  const head = ['Date', 'Flight', 'Airline', 'Network', 'Callsign', 'From', 'To', 'Planned to', 'Diversion reason', 'DHC', 'Aircraft', 'Registration', 'STD', 'STA', 'Out', 'Off', 'On', 'In', 'Block', 'Air', 'Distance nm', 'Landing rate fpm', 'Fuel used', 'Departure delay min', 'Delay codes', 'Status', 'Remarks'];
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const iso = (v) => (v ? new Date(v).toISOString().replace('.000Z', 'Z') : '');
   const lines = list.map((f) => [
-    dayKey(f.schedOut), f.flightNumber, store.flightAirline(f)?.iata || f.airline || '', store.flightNetwork(f), f.callsign, f.origin?.icao, f.destination?.icao, f.aircraftType, f.registration,
+    dayKey(f.schedOut), f.flightNumber, store.flightAirline(f)?.iata || f.airline || '', store.flightNetwork(f), f.callsign, f.origin?.icao, store.arrivalAirport(f)?.icao, f.destination?.icao, f.diversion ? [f.diversion.reason, f.diversion.note].filter(Boolean).join(' – ') : '', f.deadhead ? 'DHC' : '', f.aircraftType, f.registration,
     iso(f.schedOut), iso(f.schedIn), iso(f.actualOut), iso(f.actualOff), iso(f.actualOn), iso(f.actualIn),
     fmtDur(store.blockMinutes(f)), fmtDur(diffMin(f.actualOff, f.actualOn)), store.distanceNm(f) ? Math.round(store.distanceNm(f)) : '',
     f.landingRate ?? '', f.fuelUsed ?? '', departureDelay(f) ?? '',
@@ -288,7 +288,9 @@ function tile(label, value, sub = '') {
 }
 
 export function render(el) {
-  const list = store.flights().filter(inPeriod);
+  const all = store.flights().filter(inPeriod);
+  const dhc = all.filter((f) => f.deadhead && !f.cancelled).length;
+  const list = all.filter((f) => !f.deadhead);
   const s = computeStats(list);
   const [a, b] = periodRange();
   const rangeText = ui.period === 'all' ? 'All flights in your roster' : `${fmtKey(a, { weekday: false })} – ${fmtKey(addDaysKey(b, -1), { weekday: false })}`;
@@ -302,7 +304,7 @@ export function render(el) {
       </div>
 
       <div class="stat-grid">
-        ${tile('Flights completed', `${s.done.length}<small> / ${s.planned}</small>`, `${s.upcoming.length} still scheduled`)}
+        ${tile('Flights completed', `${s.done.length}<small> / ${s.planned}</small>`, `${s.upcoming.length} still scheduled${dhc ? ` · ${dhc} DHC sector${dhc === 1 ? '' : 's'} not counted` : ''}`)}
         ${tile('Block time', fmtDur(s.block), `${fmtHours(s.block)} h · avg ${fmtDur(s.avgBlock)} per flight`)}
         ${tile('Flight time', fmtDur(s.air), `${fmtHours(s.air)} h airborne`)}
         ${tile('Distance flown', `${Math.round(s.dist).toLocaleString('en-US')}<small> nm</small>`, `${Math.round(s.dist * 1.852).toLocaleString('en-US')} km`)}

@@ -5,7 +5,7 @@ import * as store from './store.js';
 import { esc, openModal, toast, $, $$ } from './ui.js';
 
 const ICONS = {
-  defect: '🛠', report: '📝', schedule: '🗓', published: '📅', 'report-accepted': '✅', 'report-rejected': '⛔',
+  defect: '🛠', report: '📝', schedule: '🗓', published: '📅', 'report-accepted': '✅', 'report-rejected': '⛔', diversion: '🛬',
 };
 
 let linkHandler = () => {};

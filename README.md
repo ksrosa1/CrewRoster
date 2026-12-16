@@ -32,6 +32,12 @@ both use the same accounts and the same data, synced through the cloud (Firebase
 - **Duty blocks**: flights less than 1:30 apart (STA to next STD) form a block. The calendar (week and list views),
   the flight window and the next-flight card show **check-in** 1:00 before the first STD, the **turnaround** time between
   the flights of a block and **check-out** 0:15 after the last STA. Flights can be moved by dragging them in the week view; drag a block's check-in frame (or Shift+drag one of its flights) to move the whole block.
+- **Deadhead crew (DHC)**: a flight can be marked as DHC (the crew travels as passengers). It belongs to the duty block,
+  but has no times to log, no flight report and does not count in block hours or flight statistics.
+- **Diversions**: with the actual times the pilot reports a diversion (airport, reason, details). Calendar, logbook, map and
+  CSV use the airport the flight landed at, and OCC is notified.
+- **ACARS**: OCC sends text messages (uplinks, optionally urgent and about a flight) to a pilot; the pilot answers WILCO /
+  ROGER / UNABLE or sends a message back to OCC. Unread messages show on the ACARS button in the top bar.
 - **Network**: every flight is flown on `VATSIM` or `OFFLINE` (default in the pilot profile); shown in the logbook, CSV and Summary.
 - **Route map** on OpenStreetMap or Protomaps, **Summary** with statistics and logbook, **SimBrief** OFP import.
 

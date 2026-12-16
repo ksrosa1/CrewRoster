@@ -139,6 +139,27 @@ service cloud.firestore {
       allow delete: if isStaff();
     }
 
+    // ACARS text messages between OCC and a pilot (acars/{id}): 'up' = OCC → pilot, 'down' = pilot → OCC.
+    // The pilot marks uplinks read and answers them once (WILCO / ROGER / UNABLE); OCC marks downlinks and answers read.
+    match /acars/{id} {
+      allow read: if isStaff() || (active() && ownsRoster(resource.data.rosterId));
+      allow create: if active()
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.keys().hasOnly(['rosterId', 'dir', 'text', 'priority', 'flightId', 'flightNumber', 'by', 'byName', 'at',
+             'read', 'readAt', 'response', 'responseAt', 'respReadBy', 'readBy'])
+        && request.resource.data.rosterId is string
+        && request.resource.data.text is string && request.resource.data.text.size() > 0 && request.resource.data.text.size() <= 500
+        && request.resource.data.priority in ['normal', 'urgent']
+        && ((isStaff() && request.resource.data.dir == 'up')
+            || (ownsRoster(request.resource.data.rosterId) && request.resource.data.dir == 'down' && request.resource.data.priority == 'normal'));
+      allow update: if (isStaff() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'respReadBy']))
+        || (active() && ownsRoster(resource.data.rosterId) && resource.data.dir == 'up'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt', 'response', 'responseAt'])
+            && (resource.data.response == '' || request.resource.data.response == resource.data.response)
+            && request.resource.data.response in ['', 'WILCO', 'ROGER', 'UNABLE']);
+      allow delete: if isAdmin();
+    }
+
     match /rosters/{rid} {
       allow read: if ownsRoster(rid) || isStaff();
       allow create, delete: if isAdmin();

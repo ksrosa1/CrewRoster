@@ -11,6 +11,7 @@ import * as adminView from './admin.js';
 import * as fleetView from './fleet.js';
 import * as occView from './occ.js';
 import * as notes from './notifications.js';
+import * as acars from './acars.js';
 import { openFlightEditor, openFlightDetails } from './flightEditor.js';
 import { openSimbriefImport } from './simbrief.js';
 import { openDutyEditor } from './duties.js';
@@ -287,6 +288,7 @@ function refreshCurrent() {
 function teardown() {
   closeAllModals();
   notes.resetBell();
+  acars.resetAcars();
   for (const [name, v] of Object.entries(views)) {
     v.destroy?.();
     const el = $(`#view-${name}`);
@@ -315,6 +317,7 @@ store.subscribe((type, detail) => {
   if (type === 'session') {
     showApp();
     notes.resetBell();
+    acars.resetAcars();
     pickInitialRoster();
   } else if (type === 'roster') {
     setTimeMode(store.settings().timeMode);
@@ -341,6 +344,8 @@ store.subscribe((type, detail) => {
     if (['occ', 'calendar'].includes(currentView)) refreshCurrent();
   } else if (type === 'notifications') {
     notes.refreshBell();
+  } else if (type === 'acars') {
+    acars.refreshAcars();
   } else if (type === 'change') {
     setTimeMode(store.settings().timeMode);
     refreshCurrent();
@@ -374,6 +379,7 @@ $('#btn-new-flight').addEventListener('click', () => store.isUnlocked() && openF
 $('#btn-simbrief').addEventListener('click', () => store.isUnlocked() && openSimbriefImport());
 $('#btn-lock').addEventListener('click', () => signOut());
 $('#btn-notes').addEventListener('click', () => notes.openPanel());
+$('#btn-acars').addEventListener('click', () => acars.openAcars());
 
 /** Opens what a notification (or the OCC panel) points at. */
 notes.setLinkHandler(async (link) => {

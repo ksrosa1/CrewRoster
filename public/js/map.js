@@ -99,8 +99,8 @@ function visibleFlights() {
 
 function routePoints(f) {
   const pts = f.simbrief?.routePoints;
-  if (pts && pts.length > 2 && f.simbrief.route && f.route === f.simbrief.route) return unwrap(pts);
-  return gcPath(f.origin, f.destination);
+  if (pts && pts.length > 2 && f.simbrief.route && f.route === f.simbrief.route && !f.diversion?.airport?.icao) return unwrap(pts);
+  return gcPath(f.origin, store.arrivalAirport(f));
 }
 
 export function render(el) {
@@ -192,21 +192,21 @@ function draw() {
   const home = (store.settings().homeBase || '').toUpperCase();
 
   for (const f of list) {
-    if (!hasCoords(f.origin) || !hasCoords(f.destination)) { missing++; continue; }
+    if (!hasCoords(f.origin) || !hasCoords(store.arrivalAirport(f))) { missing++; continue; }
     const st = store.flightStatus(f);
     const pts = routePoints(f);
     const line = L.polyline(pts, {
       color: STATUS_COLOR[st],
       weight: 2,
       opacity: 0.85,
-      dashArray: st === 'completed' || st === 'enroute' ? null : '6 6',
+      dashArray: f.deadhead ? '2 5' : st === 'completed' || st === 'enroute' ? null : '6 6',
     }).addTo(routeLayer);
     line.bindTooltip(`<b>${esc(f.flightNumber)}</b> ${esc(store.routeLabel(f))}<br>${esc(fmtDate(f.schedOut, { year: false }))} · ${fmtTime(f.schedOut)}–${fmtTime(f.schedIn)} ${tzLabel()}`, { sticky: true });
     line.on('click', () => openFlightDetails(f.id));
     lines.set(f.id, line);
     pts.forEach((p) => bounds.push(p));
     // markers sit at the line ends, so routes crossing the antimeridian stay connected
-    const ends = [[f.origin, pts[0][1]], [f.destination, pts[pts.length - 1][1]]];
+    const ends = [[f.origin, pts[0][1]], [store.arrivalAirport(f), pts[pts.length - 1][1]]];
     for (const [ap, lon] of ends) {
       const key = `${ap.icao}@${Math.round(lon)}`;
       if (!airports.has(key)) airports.set(key, { ap, lon, flights: [] });

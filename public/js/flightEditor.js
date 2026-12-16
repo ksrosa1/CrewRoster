@@ -13,6 +13,12 @@ import {
 import { hasCoords, gcDistanceNm } from './geo.js';
 import { dispatchUrl, fetchLatestOfp, applyOfp, ofpSummaryHtml } from './simbrief.js';
 import { openDefectReport, aircraftStateBadge } from './defects.js';
+import { openAcars } from './acars.js';
+
+/** Small DHC / DIVERTED tags shown next to a flight number. */
+export function flightTagsHtml(f) {
+  return `${f?.deadhead ? '<span class="ftag dhc" title="Deadhead crew – positioning as passengers">DHC</span>' : ''}${f?.diversion?.airport?.icao ? `<span class="ftag div" title="Diverted to ${esc(f.diversion.airport.icao)}">DIV</span>` : ''}`;
+}
 
 // ---------------------------------------------------------------- airport input widget
 
@@ -269,6 +275,8 @@ export function openFlightEditor(flight, opts = {}) {
         <input name="flightNumber" class="mono upper" placeholder="${esc((prefixOf(store.airline(initAirline)) || s.airlineIcao || 'LOT') + '123')}" value="${esc(base.flightNumber || (isNew ? prefixOf(store.airline(initAirline)) || s.airlineIcao || '' : ''))}" required></label>
       <label class="field"><span>ATC callsign <em>optional</em></span>
         <input name="callsign" class="mono upper" placeholder="${esc(callsignPlaceholder(store.airline(initAirline)))}" value="${esc(base.callsign || (isNew ? callsignPrefix(store.airline(initAirline)) : ''))}"></label>
+      <label class="check-row span-2"><input type="checkbox" name="deadhead" ${base.deadhead ? 'checked' : ''}>
+        <span><b>Deadhead crew (DHC)</b> <span class="muted small">– the crew travels as passengers (positioning): nothing to log and no flight report</span></span></label>
       ${airportFieldHtml('origin', 'From', base.origin || (isNew ? homeAp : null))}
       ${airportFieldHtml('destination', 'To', base.destination)}
       <label class="field"><span>Departure date (${tzLabel()})</span>
@@ -388,6 +396,7 @@ export function openFlightEditor(flight, opts = {}) {
       route: form.route.value.trim().toUpperCase(),
       notes: form.notes.value.trim(),
     };
+    if (form.deadhead.checked) rec.deadhead = true; else delete rec.deadhead;
     // distance from SimBrief is kept only if the airports did not change
     if (flight && (flight.origin?.icao !== o.icao || flight.destination?.icao !== d.icao)) {
       delete rec.distanceNm;
@@ -506,14 +515,17 @@ function detailsHtml(f) {
         <div class="hero-time mono">${fmtTime(f.schedOut)} <small>${tzLabel()}</small></div>
       </div>
       <div class="hero-mid">
-        <div class="hero-flt mono">${esc(f.flightNumber || '')}${f.callsign && f.callsign !== f.flightNumber ? ` <small class="muted">(${esc(f.callsign)})</small>` : ''}</div>
+        <div class="hero-flt mono">${esc(f.flightNumber || '')}${f.callsign && f.callsign !== f.flightNumber ? ` <small class="muted">(${esc(f.callsign)})</small>` : ''} ${flightTagsHtml(f)}</div>
         <div class="hero-line"><span></span><svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z" transform="rotate(90 12 12)"/></svg><span></span></div>
         <div class="muted small">${fmtDur(store.schedBlockMinutes(f))} block${dist ? ` · ${Math.round(dist)} nm` : ''}</div>
         <div>${statusBadge(st)}</div>
       </div>
       <div class="hero-ap right">
-        <div class="hero-icao mono">${esc(f.destination?.icao || '????')}</div>
-        <div class="muted">${esc(f.destination?.city || f.destination?.name || '')}</div>
+        ${f.diversion?.airport?.icao ? `<div class="hero-icao mono div-icao">${esc(f.diversion.airport.icao)}</div>
+        <div class="muted">${esc(f.diversion.airport.city || f.diversion.airport.name || '')}</div>
+        <div class="small"><span class="ftag div">DIVERTED</span> <span class="muted">planned <s class="mono">${esc(f.destination?.icao || '')}</s></span></div>`
+        : `<div class="hero-icao mono">${esc(f.destination?.icao || '????')}</div>
+        <div class="muted">${esc(f.destination?.city || f.destination?.name || '')}</div>`}
         <div class="hero-time mono">${fmtTime(f.schedIn)} <small>${tzLabel()}</small>${dayOffset(f.schedIn, f.schedOut) ? ` <sup>${dayOffset(f.schedIn, f.schedOut)}</sup>` : ''}</div>
       </div>
     </div>
@@ -530,7 +542,11 @@ function detailsHtml(f) {
       ${f.route ? `<div class="span-all"><span class="muted">Route</span><b class="mono route-text">${esc(f.route)}</b></div>` : ''}
     </div>
 
-    <section class="panel-section" id="oooi-section">
+    ${f.deadhead ? `<section class="panel-section dhc-section">
+      <div class="section-head"><h3>Deadhead crew <span class="ftag dhc">DHC</span></h3></div>
+      <p class="muted small">The crew travels on this flight as passengers (positioning). There are no times to log and no flight report.
+        The sector counts as duty and belongs to the duty block, but not to your block hours or flight statistics.</p>
+    </section>` : `<section class="panel-section" id="oooi-section">
       <div class="section-head">
         <h3>Actual times <small class="muted">(${tzLabel()})</small></h3>
         <span class="muted small">Enter times as you fly – a day change is detected automatically.</span>
@@ -546,9 +562,10 @@ function detailsHtml(f) {
         <label class="field"><span>Remarks</span>
           <input data-str="logRemarks" placeholder="Event, ATC, weather…" value="${esc(f.logRemarks || '')}"></label>
       </div>
+      <div class="divert-box" id="divert-box"></div>
       <div class="delay-box" id="delay-box"></div>
       <div class="oooi-summary" id="oooi-summary"></div>
-    </section>
+    </section>`}
 
     <section class="panel-section report-section" id="report-section"></section>
 
@@ -707,6 +724,7 @@ export function openFlightDetails(id) {
         <button class="btn btn-ghost btn-sm" data-act="cancel-flight"></button>
         <button class="btn btn-ghost btn-sm" data-act="duplicate">Duplicate</button>
         <button class="btn btn-ghost btn-sm" data-act="return">Add return flight</button>
+        <button class="btn btn-ghost btn-sm" data-act="acars" title="${store.isStaff() ? 'Send an ACARS message to the pilot about this flight' : 'Send an ACARS message to OCC about this flight'}">ACARS…</button>
       </div>
       <button class="btn btn-ghost" data-act="edit">Edit flight</button>
       <button class="btn btn-primary" data-act="save">Save</button>`,
@@ -715,6 +733,7 @@ export function openFlightDetails(id) {
       if (dirty) {
         store.saveFlight(f);
         toast('Actual times saved.', 'success');
+        if (f.diversion?.airport?.icao && JSON.stringify(f.diversion) !== JSON.stringify(f0.diversion || null) && !store.isStaff()) store.notifyDiversion(f);
       }
     },
   });
@@ -722,7 +741,7 @@ export function openFlightDetails(id) {
   const renderReport = () => {
     const box = $('#report-section', m.el);
     if (!box) return;
-    if (f._draft || f.cancelled) { box.hidden = true; return; }
+    if (f._draft || f.cancelled || f.deadhead) { box.hidden = true; return; }
     box.hidden = false;
     const rep = store.reportFor(f.id);
     const own = store.rosterId() === store.ownRosterId();
@@ -795,8 +814,55 @@ export function openFlightDetails(id) {
     if (type === 'fleet') { const el = $('#ac-flags', m.el); if (el) el.innerHTML = aircraftFlags(f); }
   });
 
+  // ---- diversion (reported with the actual times)
+  let divAirport = null;
+  const renderDivert = (editing = false) => {
+    const box = $('#divert-box', m.el);
+    if (!box) return;
+    const d = f.diversion;
+    if (!editing) {
+      box.innerHTML = d?.airport?.icao
+        ? `<div class="divert-info"><span class="ftag div">DIVERTED</span>
+            <span>to <b class="mono">${esc(d.airport.icao)}</b> ${esc(d.airport.name || '')} · ${esc(d.reason || '')}${d.note ? ' – ' + esc(d.note) : ''}</span>
+            <span class="spacer"></span>
+            <button type="button" class="link-btn" data-div="edit">Change</button>
+            <button type="button" class="link-btn danger-text" data-div="remove">Remove</button></div>`
+        : '<button type="button" class="link-btn" data-div="edit">Report a diversion…</button>';
+    } else {
+      box.innerHTML = `<div class="divert-form">
+          <h4>Diversion <small class="muted">the flight landed at another airport</small></h4>
+          <div class="divert-grid">
+            ${airportFieldHtml('divAirport', 'Diverted to', d?.airport || null)}
+            <label class="field"><span>Reason</span><select name="divReason">${store.DIVERSION_REASONS.map((r) => `<option ${r === d?.reason ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label>
+            <label class="field span-2"><span>Details <em>optional</em></span>
+              <input name="divNote" maxlength="300" value="${esc(d?.note || '')}" placeholder="e.g. destination below minima, holding fuel exhausted"></label>
+          </div>
+          <div class="btn-row"><button type="button" class="btn btn-primary btn-sm" data-div="save">Save diversion</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-div="cancel">Cancel</button></div>
+          <p class="form-error" data-div-error hidden></p>
+        </div>`;
+      divAirport = bindAirportField(box, 'divAirport', d?.airport || null);
+      $('input[name=divAirport]', box)?.focus();
+    }
+    $$('[data-div]', box).forEach((b) => b.addEventListener('click', async () => {
+      const act = b.dataset.div;
+      if (act === 'edit') { renderDivert(true); return; }
+      if (act === 'cancel') { renderDivert(false); return; }
+      if (act === 'remove') { delete f.diversion; dirty = true; render(); return; }
+      const err = $('[data-div-error]', box);
+      const ap = await divAirport.get();
+      const fail = (t) => { err.textContent = t; err.hidden = false; };
+      if (!ap) return fail('Enter the airport you diverted to.');
+      if (ap.icao === f.destination?.icao) return fail('That is the planned destination – a diversion lands somewhere else.');
+      f.diversion = { airport: ap, reason: $('[name=divReason]', box).value, note: $('[name=divNote]', box).value.trim() };
+      dirty = true;
+      render();
+    }));
+  };
+
   const render = () => {
     m.body.innerHTML = detailsHtml(f);
+    renderDivert();
     $('[data-act=cancel-flight]', m.el).textContent = f.cancelled ? 'Reinstate flight' : 'Cancel flight';
     updateSummary();
     bind();
@@ -881,6 +947,7 @@ export function openFlightDetails(id) {
   render();
 
   $('[data-act=save]', m.el).onclick = () => m.requestClose();
+  $('[data-act=acars]', m.el).onclick = () => openAcars({ rosterId: store.rosterId(), flight: f });
   $('[data-act=edit]', m.el).onclick = () => {
     if (!validateBeforeClose()) return;
     if (dirty) { store.saveFlight(f); dirty = false; }
@@ -904,7 +971,7 @@ export function openFlightDetails(id) {
   $('[data-act=duplicate]', m.el).onclick = () => {
     if (!validateBeforeClose()) return;
     const tpl = { ...f };
-    for (const k of ['id', 'actualOut', 'actualOff', 'actualOn', 'actualIn', 'landingRate', 'fuelUsed', 'logRemarks', 'cancelled', 'simbrief', 'delays', 'createdAt', 'updatedAt', 'updatedBy']) delete tpl[k];
+    for (const k of ['id', 'actualOut', 'actualOff', 'actualOn', 'actualIn', 'landingRate', 'fuelUsed', 'logRemarks', 'cancelled', 'simbrief', 'delays', 'diversion', 'createdAt', 'updatedAt', 'updatedBy']) delete tpl[k];
     const next = addDaysKey(toInputDate(f.schedOut), 1);
     tpl.schedOut = fromInputs(next, toInputTime(f.schedOut));
     tpl.schedIn = new Date(new Date(tpl.schedOut).getTime() + store.schedBlockMinutes(f) * 60000).toISOString();
